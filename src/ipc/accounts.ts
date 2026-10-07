@@ -3,6 +3,11 @@ import type { Account } from "../types/accounts";
 
 const tokenArgs = (accountId: string) => ({ accountId, account_id: accountId });
 
+export interface HostOrganization {
+  id: string;
+  name: string;
+}
+
 export const accounts = {
   storeToken: (accountId: string, token: string) =>
     invoke<void>("store_account_token", { ...tokenArgs(accountId), token }),
@@ -21,6 +26,8 @@ export const accounts = {
     repoName: string,
     baseUrl: string | null | undefined,
     privateRepo: boolean,
+    org?: string | null,
+    namespaceId?: number | null,
   ) =>
     invoke<string>("create_host_repository", {
       provider,
@@ -28,5 +35,13 @@ export const accounts = {
       repoName,
       baseUrl: baseUrl ?? null,
       privateRepo,
+      org: org ?? null,
+      namespaceId: namespaceId ?? null,
+    }),
+  listHostOrganizations: (provider: string, token: string, baseUrl?: string | null) =>
+    invoke<HostOrganization[]>("list_host_organizations", {
+      provider,
+      token,
+      baseUrl: baseUrl ?? null,
     }),
 };

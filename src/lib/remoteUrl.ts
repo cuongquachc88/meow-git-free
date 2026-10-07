@@ -10,6 +10,7 @@ export function defaultRepoNameFromPath(repoPath: string): string {
 export function buildOriginUrl(
   account: Pick<Account, "provider" | "username" | "baseUrl">,
   repoName: string,
+  namespace?: string,
 ): string {
   const repo = repoName.trim().replace(/\.git$/i, "");
   if (!repo) {
@@ -18,22 +19,23 @@ export function buildOriginUrl(
   if (!/^[A-Za-z0-9._-]+$/.test(repo)) {
     throw new Error("Use letters, numbers, dots, hyphens, or underscores in the repo name");
   }
+  const owner = namespace?.trim() || account.username;
 
   switch (account.provider) {
     case "github":
-      return `https://github.com/${account.username}/${repo}.git`;
+      return `https://github.com/${owner}/${repo}.git`;
     case "bitbucket":
-      return `https://bitbucket.org/${account.username}/${repo}.git`;
+      return `https://bitbucket.org/${owner}/${repo}.git`;
     case "gitlab": {
       const base = (account.baseUrl ?? "https://gitlab.com").replace(/\/+$/, "");
-      return `${base}/${account.username}/${repo}.git`;
+      return `${base}/${owner}/${repo}.git`;
     }
     case "gitea": {
       if (!account.baseUrl) {
         throw new Error("Gitea account needs an instance URL in Accounts");
       }
       const base = account.baseUrl.replace(/\/+$/, "");
-      return `${base}/${account.username}/${repo}.git`;
+      return `${base}/${owner}/${repo}.git`;
     }
     case "azure":
       throw new Error("Enter the full Azure DevOps clone URL below");

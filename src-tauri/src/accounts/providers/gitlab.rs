@@ -43,19 +43,24 @@ pub async fn create_project(
     name: &str,
     private: bool,
     base_url: Option<&str>,
+    namespace_id: Option<u64>,
 ) -> Result<GitlabProject> {
     let api_base = base_url
         .map(|u| format!("{}/api/v4", u.trim_end_matches('/')))
         .unwrap_or_else(|| GITLAB_API.to_string());
     let client = reqwest::Client::new();
+    let mut body = serde_json::json!({
+        "name": name,
+        "path": name,
+        "visibility": if private { "private" } else { "public" },
+    });
+    if let Some(ns) = namespace_id {
+        body["namespace_id"] = serde_json::json!(ns);
+    }
     let resp = client
         .post(format!("{}/projects", api_base))
         .header("PRIVATE-TOKEN", token)
-        .json(&serde_json::json!({
-            "name": name,
-            "path": name,
-            "visibility": if private { "private" } else { "public" },
-        }))
+        .json(&body)
         .send()
         .await?;
     if !resp.status().is_success() {
@@ -64,6 +69,31 @@ pub async fn create_project(
         anyhow::bail!("GitLab API {}: {}", status, body);
     }
     Ok(resp.json::<GitlabProject>().await?)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GitlabGroup {
+    pub id: u64,
+    pub name: String,
+    pub full_path: String,
+}
+
+pub async fn list_groups(token: &str, base_url: Option<&str>) -> Result<Vec<GitlabGroup>> {
+    let api_base = base_url
+        .map(|u| format!("{}/api/v4", u.trim_end_matches('/')))
+        .unwrap_or_else(|| GITLAB_API.to_string());
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{}/groups?min_access_level=30&per_page=100", api_base))
+        .header("PRIVATE-TOKEN", token)
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("GitLab API {}: {}", status, body);
+    }
+    Ok(resp.json::<Vec<GitlabGroup>>().await?)
 }
 
 pub async fn list_projects(token: &str, base_url: Option<&str>) -> Result<Vec<GitlabProject>> {

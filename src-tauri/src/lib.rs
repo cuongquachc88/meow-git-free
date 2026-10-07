@@ -84,6 +84,7 @@ pub fn run() {
             delete_account_token,
             create_account,
             create_host_repository,
+            list_host_organizations,
             // ssh
             generate_ssh_key,
             read_public_key,

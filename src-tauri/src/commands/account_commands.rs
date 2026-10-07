@@ -54,6 +54,9 @@ pub fn create_account(
 }
 
 /// Create an empty repository on the host; returns HTTPS clone URL.
+///
+/// `org` (GitHub) selects an organization to create under instead of the
+/// personal account. `namespace_id` (GitLab) selects a group in the same way.
 #[tauri::command]
 pub async fn create_host_repository(
     provider: String,
@@ -61,6 +64,8 @@ pub async fn create_host_repository(
     repo_name: String,
     base_url: Option<String>,
     private_repo: bool,
+    org: Option<String>,
+    namespace_id: Option<u64>,
 ) -> Result<String, String> {
     let name = repo_name.trim();
     if name.is_empty() {
@@ -68,19 +73,62 @@ pub async fn create_host_repository(
     }
     match provider.as_str() {
         "github" => {
-            let repo = github::create_repo(&token, name, private_repo, base_url.as_deref())
-                .await
-                .map_err(|e| e.to_string())?;
+            let repo = github::create_repo(
+                &token,
+                name,
+                private_repo,
+                base_url.as_deref(),
+                org.as_deref(),
+            )
+            .await
+            .map_err(|e| e.to_string())?;
             Ok(repo.clone_url)
         }
         "gitlab" => {
-            let project = gitlab::create_project(&token, name, private_repo, base_url.as_deref())
-                .await
-                .map_err(|e| e.to_string())?;
+            let project =
+                gitlab::create_project(&token, name, private_repo, base_url.as_deref(), namespace_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
             Ok(project.http_url_to_repo)
         }
         other => Err(format!(
             "Creating repos on {other} is not supported yet. Create the repo on the website, then try again."
         )),
     }
+}
+
+/// List organizations (GitHub) or groups (GitLab) the account can create repos under.
+#[tauri::command]
+pub async fn list_host_organizations(
+    provider: String,
+    token: String,
+    base_url: Option<String>,
+) -> Result<Vec<HostOrganization>, String> {
+    match provider.as_str() {
+        "github" => {
+            let orgs = github::list_orgs(&token, base_url.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(orgs
+                .into_iter()
+                .map(|o| HostOrganization { id: o.login.clone(), name: o.login })
+                .collect())
+        }
+        "gitlab" => {
+            let groups = gitlab::list_groups(&token, base_url.as_deref())
+                .await
+                .map_err(|e| e.to_string())?;
+            Ok(groups
+                .into_iter()
+                .map(|g| HostOrganization { id: g.id.to_string(), name: g.full_path })
+                .collect())
+        }
+        _ => Ok(vec![]),
+    }
+}
+
+#[derive(serde::Serialize)]
+pub struct HostOrganization {
+    pub id: String,
+    pub name: String,
 }

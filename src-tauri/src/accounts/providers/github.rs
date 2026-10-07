@@ -41,11 +41,16 @@ pub async fn create_repo(
     name: &str,
     private: bool,
     base_url: Option<&str>,
+    org: Option<&str>,
 ) -> Result<GithubRepo> {
     let api_base = base_url.unwrap_or(GITHUB_API);
     let client = reqwest::Client::new();
+    let url = match org {
+        Some(org) if !org.is_empty() => format!("{}/orgs/{}/repos", api_base, org),
+        _ => format!("{}/user/repos", api_base),
+    };
     let resp = client
-        .post(format!("{}/user/repos", api_base))
+        .post(url)
         .header("Authorization", format!("Bearer {}", token))
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "meow-git/0.1")
@@ -62,6 +67,29 @@ pub async fn create_repo(
         anyhow::bail!("GitHub API {}: {}", status, body);
     }
     Ok(resp.json::<GithubRepo>().await?)
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct GithubOrg {
+    pub login: String,
+    pub description: Option<String>,
+}
+
+pub async fn list_orgs(token: &str, base_url: Option<&str>) -> Result<Vec<GithubOrg>> {
+    let api_base = base_url.unwrap_or(GITHUB_API);
+    let client = reqwest::Client::new();
+    let resp = client
+        .get(format!("{}/user/orgs?per_page=100", api_base))
+        .header("Authorization", format!("token {}", token))
+        .header("User-Agent", "meow-git/0.1")
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        anyhow::bail!("GitHub API {}: {}", status, body);
+    }
+    Ok(resp.json::<Vec<GithubOrg>>().await?)
 }
 
 pub async fn list_repos(token: &str, base_url: Option<&str>) -> Result<Vec<GithubRepo>> {

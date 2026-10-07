@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useRepoStore } from "../../store/repoStore";
 import { useAccountStore } from "../../store/accountStore";
 import { useUIStore } from "../../store/uiStore";
-import { accounts as accountsIpc } from "../../ipc/accounts";
+import { accounts as accountsIpc, type HostOrganization } from "../../ipc/accounts";
 import { git } from "../../ipc/git";
 import { buildOriginUrl } from "../../lib/remoteUrl";
 import { finishRemoteSetup } from "../../lib/ensureRemote";
@@ -10,6 +10,8 @@ import { pickAccountIdWithToken, readStoredToken, saveStoredToken } from "../../
 import type { Account } from "../../types/accounts";
 
 const HOST_CREATE_PROVIDERS = new Set<Account["provider"]>(["github", "gitlab"]);
+const ORG_CAPABLE_PROVIDERS = new Set<Account["provider"]>(["github", "gitlab"]);
+const PERSONAL_NAMESPACE = "__personal__";
 
 export function RemoteSetupDialog() {
   const { activeRepoPath } = useRepoStore();
@@ -28,6 +30,9 @@ export function RemoteSetupDialog() {
   const [showPat, setShowPat] = useState(false);
   const [changeToken, setChangeToken] = useState(false);
   const [tokenChecking, setTokenChecking] = useState(false);
+  const [orgs, setOrgs] = useState<HostOrganization[]>([]);
+  const [namespaceId, setNamespaceId] = useState(PERSONAL_NAMESPACE);
+  const [orgsLoading, setOrgsLoading] = useState(false);
 
   const account = useMemo(
     () => accounts.find((a) => a.id === accountId) ?? null,
@@ -36,16 +41,18 @@ export function RemoteSetupDialog() {
 
   const needsCustomUrl = account?.provider === "azure";
   const canCreateOnHost = account != null && HOST_CREATE_PROVIDERS.has(account.provider);
+  const canUseOrg = account != null && ORG_CAPABLE_PROVIDERS.has(account.provider);
+  const selectedOrg = namespaceId === PERSONAL_NAMESPACE ? null : orgs.find((o) => o.id === namespaceId) ?? null;
 
   const previewUrl = useMemo(() => {
     if (needsCustomUrl) return customUrl.trim();
     if (!account || !repoName.trim()) return "";
     try {
-      return buildOriginUrl(account, repoName);
+      return buildOriginUrl(account, repoName, selectedOrg?.name);
     } catch {
       return "";
     }
-  }, [account, repoName, needsCustomUrl, customUrl]);
+  }, [account, repoName, needsCustomUrl, customUrl, selectedOrg]);
 
   useEffect(() => {
     if (!isRemoteSetupOpen) return;
@@ -55,6 +62,8 @@ export function RemoteSetupDialog() {
     setPatInput("");
     setShowPat(false);
     setChangeToken(false);
+    setOrgs([]);
+    setNamespaceId(PERSONAL_NAMESPACE);
 
     if (accounts.length === 0) {
       setAccountId("");
@@ -85,6 +94,29 @@ export function RemoteSetupDialog() {
       cancelled = true;
     };
   }, [accountId, isRemoteSetupOpen]);
+
+  useEffect(() => {
+    setOrgs([]);
+    setNamespaceId(PERSONAL_NAMESPACE);
+    if (!isRemoteSetupOpen || !account || !canUseOrg) return;
+    let cancelled = false;
+    void (async () => {
+      const token = await readStoredToken(account.id);
+      if (!token || cancelled) return;
+      setOrgsLoading(true);
+      try {
+        const list = await accountsIpc.listHostOrganizations(account.provider, token, account.baseUrl);
+        if (!cancelled) setOrgs(list);
+      } catch {
+        if (!cancelled) setOrgs([]);
+      } finally {
+        if (!cancelled) setOrgsLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId, isRemoteSetupOpen, canUseOrg, tokenInKeychain]);
 
   if (!isRemoteSetupOpen || !activeRepoPath) return null;
 
@@ -150,11 +182,13 @@ export function RemoteSetupDialog() {
             repoName.trim(),
             account.baseUrl,
             visibility === "private",
+            account.provider === "github" ? selectedOrg?.name : undefined,
+            account.provider === "gitlab" && selectedOrg ? Number(selectedOrg.id) : undefined,
           );
         } catch (e) {
           const msg = String(e);
           if (/already exists|name already|422|409/i.test(msg)) {
-            url = buildOriginUrl(account, repoName);
+            url = buildOriginUrl(account, repoName, selectedOrg?.name);
           } else {
             throw e;
           }
@@ -259,6 +293,32 @@ export function RemoteSetupDialog() {
                     Change token
                   </button>
                 </div>
+              )}
+
+              {!needsCustomUrl && canCreateOnHost && canUseOrg && tokenInKeychain === true && (
+                <>
+                  <label className="block text-[11px] uppercase tracking-wide mb-1" style={{ color: "var(--text-muted)" }}>
+                    Owner
+                  </label>
+                  <select
+                    className="glass-input w-full mb-3 text-[13px]"
+                    value={namespaceId}
+                    onChange={(e) => setNamespaceId(e.target.value)}
+                    disabled={orgsLoading}
+                  >
+                    <option value={PERSONAL_NAMESPACE}>{account?.username} (personal)</option>
+                    {orgs.map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                  </select>
+                  {orgsLoading && (
+                    <p className="text-[10px] -mt-2 mb-3" style={{ color: "var(--text-faint)" }}>
+                      Loading organizations…
+                    </p>
+                  )}
+                </>
               )}
 
               {!needsCustomUrl && (
