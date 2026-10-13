@@ -137,3 +137,67 @@ pub async fn list_prs(token: &str, owner: &str, repo: &str, base_url: Option<&st
         .await?;
     Ok(prs)
 }
+
+/// Result of probing `GET /repos/{owner}/{repo}` with a token, used to explain
+/// why git got a 404/403 (org SSO not authorized, no membership, repo missing).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoAccess {
+    pub status: u16,
+    pub can_push: Option<bool>,
+    pub scopes: Option<String>,
+    pub sso_url: Option<String>,
+    /// GitHub login the token actually belongs to (`GET /user`), if it authenticates.
+    pub token_login: Option<String>,
+}
+
+pub async fn check_repo_access(
+    token: &str,
+    owner: &str,
+    repo: &str,
+    base_url: Option<&str>,
+) -> Result<RepoAccess> {
+    let api_base = base_url.unwrap_or(GITHUB_API);
+    let resp = reqwest::Client::new()
+        .get(format!("{}/repos/{}/{}", api_base, owner, repo))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "meow-git/0.1")
+        .send()
+        .await?;
+    let status = resp.status().as_u16();
+    let header = |name: &str| {
+        resp.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    let scopes = header("x-oauth-scopes");
+    // `X-GitHub-SSO: required; url=https://github.com/orgs/<org>/sso?authorization_request=...`
+    let sso_url = header("x-github-sso")
+        .and_then(|v| v.split("url=").nth(1).map(|u| u.trim().to_string()));
+    let can_push = if status == 200 {
+        resp.json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v["permissions"]["push"].as_bool())
+    } else {
+        None
+    };
+    let token_login = match reqwest::Client::new()
+        .get(format!("{}/user", api_base))
+        .header("Authorization", format!("Bearer {}", token))
+        .header("Accept", "application/vnd.github+json")
+        .header("User-Agent", "meow-git/0.1")
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v["login"].as_str().map(str::to_string)),
+        _ => None,
+    };
+    Ok(RepoAccess { status, can_push, scopes, sso_url, token_login })
+}

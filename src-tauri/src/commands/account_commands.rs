@@ -132,3 +132,16 @@ pub struct HostOrganization {
     pub id: String,
     pub name: String,
 }
+
+/// Probe repo access for a GitHub token so the UI can explain org/SSO failures.
+#[tauri::command]
+pub async fn check_repo_access(
+    token: String,
+    owner: String,
+    repo: String,
+    base_url: Option<String>,
+) -> Result<github::RepoAccess, String> {
+    github::check_repo_access(&token, &owner, &repo, base_url.as_deref())
+        .await
+        .map_err(|e| e.to_string())
+}

@@ -332,6 +332,47 @@ pub fn delete_remote_tag_with_token(
     Ok(())
 }
 
+/// Delete a branch on the remote (`git push origin :refs/heads/name`) and drop the local
+/// remote-tracking ref so it disappears from the branch list without a prune fetch.
+/// `creds` is `(username, token)` for HTTPS PAT auth; `None` uses the system credential helper.
+pub fn delete_remote_branch(
+    path: &str,
+    remote_name: &str,
+    branch: &str,
+    creds: Option<(&str, &str)>,
+) -> Result<()> {
+    if branch.is_empty() || branch == "HEAD" {
+        anyhow::bail!("Refusing to delete '{remote_name}/{branch}'");
+    }
+    let repo = Repository::open(path)?;
+    let mut remote = repo.find_remote(remote_name)?;
+    let mut callbacks = git2::RemoteCallbacks::new();
+    match creds {
+        Some((username, token)) => {
+            let tok = token.trim().to_string();
+            if tok.is_empty() {
+                anyhow::bail!("token is empty");
+            }
+            let remote_url = remote.url().unwrap_or("").to_string();
+            callbacks.credentials(pat_credentials(remote_url, username.trim().to_string(), tok));
+        }
+        None => {
+            callbacks.credentials(default_credentials);
+        }
+    }
+    let rejection = track_push_rejection(&mut callbacks);
+    let mut push_opts = git2::PushOptions::new();
+    push_opts.remote_callbacks(callbacks);
+    let refspec = format!(":refs/heads/{branch}");
+    remote.push(&[&refspec], Some(&mut push_opts))?;
+    bail_if_push_rejected(rejection)?;
+    drop(remote);
+    if let Ok(mut tracking) = repo.find_reference(&format!("refs/remotes/{remote_name}/{branch}")) {
+        tracking.delete()?;
+    }
+    Ok(())
+}
+
 /// Push using SSH agent / system credential helper (same as fetch).
 pub fn push_branch(path: &str, remote_name: &str, branch: &str) -> Result<()> {
     let repo = Repository::open(path)?;
@@ -400,4 +441,49 @@ pub fn pull_with_token(
     let clean = crate::git::merge::merge_ref(path, &remote_ref)?;
     finish_pull(path, remote_name, branch)?;
     Ok(clean)
+}
+
+#[cfg(test)]
+mod delete_branch_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn commit(repo: &Repository, msg: &str) -> Oid {
+        let sig = git2::Signature::now("T", "t@t.com").unwrap();
+        let tree_id = repo.index().unwrap().write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let parents: Vec<git2::Commit> = repo.head().ok().and_then(|h| h.peel_to_commit().ok()).into_iter().collect();
+        let refs: Vec<&git2::Commit> = parents.iter().collect();
+        repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &refs).unwrap()
+    }
+
+    #[test]
+    fn deletes_branch_on_remote_and_tracking_ref() {
+        let bare_dir = TempDir::new().unwrap();
+        Repository::init_bare(bare_dir.path()).unwrap();
+        let work_dir = TempDir::new().unwrap();
+        let path = work_dir.path().to_str().unwrap();
+        let repo = Repository::init(path).unwrap();
+        commit(&repo, "init");
+        repo.remote("origin", bare_dir.path().to_str().unwrap()).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.branch("feature/x", &head, false).unwrap();
+
+        let mut remote = repo.find_remote("origin").unwrap();
+        remote.push(&["refs/heads/feature/x:refs/heads/feature/x"], None).unwrap();
+        remote.fetch(&["+refs/heads/*:refs/remotes/origin/*"], None, None).unwrap();
+        drop(remote);
+        assert!(repo.find_reference("refs/remotes/origin/feature/x").is_ok());
+
+        delete_remote_branch(path, "origin", "feature/x", None).unwrap();
+
+        let bare = Repository::open_bare(bare_dir.path()).unwrap();
+        assert!(bare.find_reference("refs/heads/feature/x").is_err());
+        assert!(repo.find_reference("refs/remotes/origin/feature/x").is_err());
+    }
+
+    #[test]
+    fn refuses_remote_head() {
+        assert!(delete_remote_branch("/nonexistent", "origin", "HEAD", None).is_err());
+    }
 }

@@ -164,8 +164,27 @@ pub fn delete_branch(path: &str, name: &str) -> Result<()> {
     let mut branch = repo
         .find_branch(name, BranchType::Local)
         .map_err(|_| anyhow!("Branch '{}' not found", name))?;
+    if branch.is_head() {
+        return Err(anyhow!(
+            "Cannot delete '{}' because it is checked out. Checkout another branch first.",
+            name
+        ));
+    }
     branch.delete()?;
     Ok(())
+}
+
+/// True when the branch tip is reachable from HEAD (deleting it loses no commits).
+pub fn is_branch_merged(path: &str, name: &str) -> Result<bool> {
+    let repo = Repository::open(path)?;
+    let tip = repo
+        .find_branch(name, BranchType::Local)
+        .map_err(|_| anyhow!("Branch '{}' not found", name))?
+        .get()
+        .peel_to_commit()?
+        .id();
+    let head = repo.head()?.peel_to_commit()?.id();
+    Ok(tip == head || repo.graph_descendant_of(head, tip)?)
 }
 
 pub fn rename_branch(path: &str, old_name: &str, new_name: &str) -> Result<()> {

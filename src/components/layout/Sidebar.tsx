@@ -4,6 +4,8 @@ import { useRepoStore } from "../../store/repoStore";
 import { useUIStore } from "../../store/uiStore";
 import { useAccountStore } from "../../store/accountStore";
 import { deleteTagFromOrigin } from "../../lib/pushTag";
+import { deleteBranchFromOrigin } from "../../lib/deleteRemoteBranch";
+import { splitRemoteBranch } from "../../lib/remoteBranchName";
 import { SyncCancelledError, describeSyncError, pullRepoBranch, pushRepoBranch } from "../../lib/syncRemote";
 import { git } from "../../ipc/git";
 import type { BranchInfo } from "../../types/git";
@@ -185,6 +187,45 @@ export function Sidebar({ onOpenRepo, onHide }: { onOpenRepo: () => void; onHide
     }
   };
 
+  const handleDeleteBranch = async (name: string) => {
+    if (!activeRepoPath) return;
+    if (name === currentBranch) {
+      alert(`"${name}" is checked out. Checkout another branch before deleting it.`);
+      return;
+    }
+    try {
+      const merged = await git.isBranchMerged(activeRepoPath, name);
+      const msg = merged
+        ? `Delete local branch "${name}"?\n(It is already merged into ${currentBranch ?? "HEAD"}; the remote branch is not touched.)`
+        : `"${name}" has commits that are NOT merged into ${currentBranch ?? "HEAD"}.\nDeleting it will drop those commits from any branch.\n\nDelete local branch "${name}" anyway?`;
+      if (!window.confirm(msg)) return;
+      await git.deleteBranch(activeRepoPath, name);
+      await setActiveRepo(activeRepoPath);
+    } catch (e) {
+      alert(`Delete branch failed: ${e}`);
+    }
+  };
+
+  const handleDeleteRemoteBranch = async (name: string) => {
+    if (!activeRepoPath) return;
+    const parts = splitRemoteBranch(name);
+    if (!parts || parts.branch === "HEAD") return;
+    if (
+      !window.confirm(
+        `Delete branch "${parts.branch}" on ${parts.remote}?\nThis removes it from the remote for everyone. A local branch with the same name is kept.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await deleteBranchFromOrigin(activeRepoPath, name, getAccountForRepo);
+      await setActiveRepo(activeRepoPath);
+    } catch (e) {
+      const msg = describeSyncError(e);
+      if (msg) alert(`Delete remote branch failed: ${msg}`);
+    }
+  };
+
   const handleNewBranchFrom = (fromRef: string) => {
     openBranchDialog(fromRef);
   };
@@ -289,6 +330,7 @@ export function Sidebar({ onOpenRepo, onHide }: { onOpenRepo: () => void; onHide
                     onOpenMergeDialog={(source) => openMergeDialog(source)}
                     onPush={() => handlePushBranch(b.name)}
                     onPull={() => handlePullBranch(b.name)}
+                    onDelete={handleDeleteBranch}
                   />
                 ))
               )}
@@ -310,6 +352,7 @@ export function Sidebar({ onOpenRepo, onHide }: { onOpenRepo: () => void; onHide
                     onCheckout={handleCheckout}
                     onNewBranchFrom={handleNewBranchFrom}
                     onPull={() => handlePullRemoteBranch(b.name)}
+                    onDelete={handleDeleteRemoteBranch}
                   />
                 ))
               )}
@@ -532,6 +575,8 @@ function BranchContextMenu({
   onOpenMergeDialog,
   onPush,
   onPull,
+  onDelete,
+  deleteLabel,
 }: {
   pos: BranchMenuPos;
   branchName: string;
@@ -544,6 +589,8 @@ function BranchContextMenu({
   onOpenMergeDialog?: () => void;
   onPush?: () => void;
   onPull?: () => void;
+  onDelete?: () => void;
+  deleteLabel?: string;
 }) {
   const items: { label: string; disabled?: boolean; danger?: boolean; onClick: () => void }[] = [
     {
@@ -595,11 +642,24 @@ function BranchContextMenu({
         onClose();
       },
     },
+    ...(onDelete
+      ? [
+          {
+            label: isCurrent ? "Delete (checked out)" : (deleteLabel ?? "Delete branch…"),
+            danger: true,
+            disabled: isCurrent,
+            onClick: () => {
+              onDelete();
+              onClose();
+            },
+          },
+        ]
+      : []),
   ];
 
   const menuW = 220;
   const left = Math.min(pos.x, window.innerWidth - menuW - 8);
-  const top = Math.min(pos.y, window.innerHeight - 260);
+  const top = Math.min(pos.y, window.innerHeight - 290);
 
   return createPortal(
     <>
@@ -649,6 +709,7 @@ function BranchRow({
   onOpenMergeDialog,
   onPush,
   onPull,
+  onDelete,
 }: {
   branch: BranchInfo;
   currentBranch: string | null;
@@ -658,6 +719,7 @@ function BranchRow({
   onOpenMergeDialog: (source: string) => void;
   onPush: () => void;
   onPull: () => void;
+  onDelete: (name: string) => void;
 }) {
   const isHead = branch.isHead;
   const [menu, setMenu] = useState<BranchMenuPos | null>(null);
@@ -742,6 +804,7 @@ function BranchRow({
           onOpenMergeDialog={() => onOpenMergeDialog(branch.name)}
           onPush={onPush}
           onPull={onPull}
+          onDelete={() => onDelete(branch.name)}
         />
       )}
     </div>
@@ -753,11 +816,13 @@ function RemoteBranchRow({
   onCheckout,
   onNewBranchFrom,
   onPull,
+  onDelete,
 }: {
   branch: BranchInfo;
   onCheckout: (name: string) => void;
   onNewBranchFrom: (fromRef: string) => void;
   onPull?: () => void;
+  onDelete?: (name: string) => void;
 }) {
   const shortName = branch.name.includes("/") ? branch.name.split("/").slice(1).join("/") : branch.name;
   const [menu, setMenu] = useState<BranchMenuPos | null>(null);
@@ -799,6 +864,10 @@ function RemoteBranchRow({
           onCheckout={() => onCheckout(branch.name)}
           onNewBranchFrom={() => onNewBranchFrom(branch.name)}
           onPull={onPull}
+          onDelete={
+            onDelete && !branch.name.endsWith("/HEAD") ? () => onDelete(branch.name) : undefined
+          }
+          deleteLabel="Delete on remote…"
         />
       )}
     </div>

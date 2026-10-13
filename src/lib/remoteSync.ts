@@ -64,8 +64,10 @@ export async function getBoundToken(
 
   if (toolbarAccountId) {
     const fromToolbar = accounts.find((a) => a.id === toolbarAccountId);
-    const creds = await pick(fromToolbar);
-    if (creds) return creds;
+    if (fromToolbar) {
+      // The user explicitly chose this account: never fall back to another account's token.
+      return pick(fromToolbar);
+    }
   }
 
   let account = getAccountForRepo(repoPath) ?? getAccountForRepo(activeRepoPath);

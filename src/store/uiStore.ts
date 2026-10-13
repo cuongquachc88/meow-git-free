@@ -21,6 +21,7 @@ interface UIStore {
   deleteTagsTargetCommitId: string | null;
   isDeleteRemoteTagDialogOpen: boolean;
   isAccountManagerOpen: boolean;
+  isConfigDialogOpen: boolean;
   /** When set, AccountPatDialog collects a PAT for this account id. */
   patPromptAccountId: string | null;
   isRemoteSetupOpen: boolean;
@@ -50,6 +51,8 @@ interface UIStore {
   openDeleteRemoteTagDialog: () => void;
   closeDeleteRemoteTagDialog: () => void;
   toggleAccountManager: () => void;
+  openConfigDialog: () => void;
+  closeConfigDialog: () => void;
   openPatPrompt: (accountId: string) => void;
   closePatPrompt: () => void;
   openCenterFileView: (mode: "diff" | "blame") => void;
@@ -77,6 +80,7 @@ export const useUIStore = create<UIStore>((set) => ({
   deleteTagsTargetCommitId: null,
   isDeleteRemoteTagDialogOpen: false,
   isAccountManagerOpen: false,
+  isConfigDialogOpen: false,
   patPromptAccountId: null,
   isRemoteSetupOpen: false,
   remoteSetupDefaultRepoName: "",
@@ -113,6 +117,8 @@ export const useUIStore = create<UIStore>((set) => ({
   openDeleteRemoteTagDialog: () => set({ isDeleteRemoteTagDialogOpen: true }),
   closeDeleteRemoteTagDialog: () => set({ isDeleteRemoteTagDialogOpen: false }),
   toggleAccountManager: () => set((s) => ({ isAccountManagerOpen: !s.isAccountManagerOpen })),
+  openConfigDialog: () => set({ isConfigDialogOpen: true }),
+  closeConfigDialog: () => set({ isConfigDialogOpen: false }),
   openPatPrompt: (accountId) => set({ patPromptAccountId: accountId }),
   closePatPrompt: () => set({ patPromptAccountId: null }),
   openCenterFileView: (centerFileView) => set({ centerFileView }),

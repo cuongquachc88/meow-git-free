@@ -7,6 +7,7 @@ import { DiffViewer } from "./components/layout/DiffViewer";
 import { useUIStore } from "./store/uiStore";
 import { CommitDialog } from "./components/git/CommitDialog";
 import { BranchDialog } from "./components/git/BranchDialog";
+import { ConfigDialog } from "./components/git/ConfigDialog";
 import { MergeDialog } from "./components/git/MergeDialog";
 import { CreateTagDialog } from "./components/git/CreateTagDialog";
 import { PushTagsDialog } from "./components/git/PushTagsDialog";
@@ -194,6 +195,7 @@ function App() {
 
       <CommitDialog />
       <BranchDialog />
+      <ConfigDialog />
       <MergeDialog />
       <CreateTagDialog />
       <PushTagsDialog />

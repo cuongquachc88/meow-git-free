@@ -1,6 +1,7 @@
 import { defaultRepoNameFromPath } from "./remoteUrl";
 import { ensureRemoteBeforeSync, repoHasRemote, requestRemoteSetup } from "./ensureRemote";
 import { clearSessionToken } from "./accountToken";
+import { OrgAccessError, explainNotFound } from "./orgAccess";
 import {
   HttpsTokenRequiredError,
   getBoundToken,
@@ -82,6 +83,9 @@ export async function pushRepoBranch(
       return;
     }
     if (isRemoteNotFoundError(e)) {
+      const creds = await credsForRepo(activeRepoPath, getAccountForRepo, toolbarAccountId);
+      const explained = await explainNotFound(activeRepoPath, creds);
+      if (explained) throw explained;
       const ok = await requestRemoteSetup(defaultRepoNameFromPath(activeRepoPath), "repo_not_found");
       if (!ok) throw e;
       await doPush();
@@ -99,7 +103,15 @@ export async function pullRepoBranch(
 ): Promise<boolean> {
   return withRemoteSetup(activeRepoPath, async () => {
     const creds = await credsForRepo(activeRepoPath, getAccountForRepo, toolbarAccountId);
-    return pullBranch(activeRepoPath, branchName, creds);
+    try {
+      return await pullBranch(activeRepoPath, branchName, creds);
+    } catch (e) {
+      if (isRemoteNotFoundError(e)) {
+        const explained = await explainNotFound(activeRepoPath, creds);
+        if (explained) throw explained;
+      }
+      throw e;
+    }
   });
 }
 
@@ -108,6 +120,7 @@ const HTTPS_TOKEN_MSG =
 
 export function describeSyncError(e: unknown): string | null {
   if (e instanceof SyncCancelledError) return null;
+  if (e instanceof OrgAccessError) return e.message;
   if (e instanceof HttpsTokenRequiredError) return HTTPS_TOKEN_MSG;
   const msg = e instanceof Error ? e.message : String(e);
   if (isNoRemoteError(e)) {
@@ -123,7 +136,8 @@ export function describeSyncError(e: unknown): string | null {
     return "GitHub rejected HTTPS auth. Use a new PAT with repo scope (revoke old tokens if one was leaked), confirm origin is https://github.com/you/repo.git with no user:pass in the URL, then push again.";
   }
   if (/PUSH_NOT_ACCEPTED|rejected:/i.test(msg)) {
-    return "Push was not accepted by the remote (wrong account/PAT, branch protection, or no permission). Check toolbar account, PAT repo scope, and GitHub — nothing was pushed.";
+    const detail = msg.replace(/^Push failed:\s*/i, "").trim();
+    return `Push was not accepted by the remote (wrong account/PAT, branch protection, non-fast-forward, or no permission). Check toolbar account, PAT repo scope, and GitHub. Details: ${detail}`;
   }
   if (/PULL_NOT_COMPLETE/i.test(msg)) {
     return "Pull did not update your branch to match the remote. Check account/PAT, current branch vs origin, then try Fetch then Pull again.";
@@ -140,6 +154,7 @@ export function describeSyncError(e: unknown): string | null {
 export { isRemoteNotFoundError } from "./remoteSync";
 
 export function isAuthSyncError(e: unknown): boolean {
+  if (e instanceof OrgAccessError) return false;
   if (e instanceof HttpsTokenRequiredError) return true;
   const msg = e instanceof Error ? e.message : String(e);
   return /HTTPS_REMOTE_NEEDS_TOKEN|credentials|Bind|account|no usable account token|authentication required|Auth \(-16\)|\b403\b|status code: 403|HTTP authentication failed/i.test(

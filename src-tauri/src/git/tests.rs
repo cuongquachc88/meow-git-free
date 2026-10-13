@@ -82,6 +82,23 @@ mod branch_tests {
     }
 
     #[test]
+    fn test_delete_current_branch_is_refused() {
+        let (_dir, path) = make_test_repo();
+        let p = path.to_str().unwrap();
+        let head = branches::list_branches(p).unwrap().into_iter().find(|b| b.is_head).unwrap();
+        let err = branches::delete_branch(p, &head.name).unwrap_err().to_string();
+        assert!(err.contains("checked out"), "{err}");
+    }
+
+    #[test]
+    fn test_is_branch_merged() {
+        let (_dir, path) = make_test_repo();
+        let p = path.to_str().unwrap();
+        branches::create_branch(p, "same-as-head", None).unwrap();
+        assert!(branches::is_branch_merged(p, "same-as-head").unwrap());
+    }
+
+    #[test]
     fn test_checkout_branch() {
         let (dir, path) = make_test_repo();
         let p = path.to_str().unwrap();

@@ -14,7 +14,20 @@ import type {
   TagRefInfo,
 } from "../types/git";
 
+export type ConfigScope = "local" | "global";
+export interface ConfigEntry {
+  key: string;
+  value: string;
+}
+
 export const git = {
+  listConfig: (path: string, scope: ConfigScope) =>
+    invoke<ConfigEntry[]>("list_git_config", { path, scope }),
+  setConfig: (path: string, scope: ConfigScope, key: string, value: string) =>
+    invoke<void>("set_git_config", { path, scope, key, value }),
+  unsetConfig: (path: string, scope: ConfigScope, key: string) =>
+    invoke<void>("unset_git_config", { path, scope, key }),
+
   openRepo: (path: string) => invoke<RepoInfo>("open_repo", { path }),
   initRepo: (path: string, bare = false) => invoke<RepoInfo>("init_repo", { path, bare }),
   cloneRepo: (url: string, path: string) => invoke<RepoInfo>("clone_repo", { url, path }),
@@ -29,6 +42,7 @@ export const git = {
     invoke<BranchInfo>("create_branch", { path, name, fromRef }),
   checkoutBranch: (path: string, name: string) => invoke<void>("checkout_branch", { path, name }),
   deleteBranch: (path: string, name: string) => invoke<void>("delete_branch", { path, name }),
+  isBranchMerged: (path: string, name: string) => invoke<boolean>("is_branch_merged", { path, name }),
   renameBranch: (path: string, oldName: string, newName: string) =>
     invoke<void>("rename_branch", { path, oldName, newName }),
 
@@ -69,6 +83,19 @@ export const git = {
     invoke<void>("delete_remote_tag", { path, remoteName, tagName }),
   deleteRemoteTagWithToken: (path: string, remoteName: string, tagName: string, username: string, token: string) =>
     invoke<void>("delete_remote_tag_with_token", { path, remoteName, tagName, username, token }),
+  deleteRemoteBranch: (
+    path: string,
+    remoteName: string,
+    branch: string,
+    creds?: { username: string; token: string } | null,
+  ) =>
+    invoke<void>("delete_remote_branch", {
+      path,
+      remoteName,
+      branch,
+      username: creds?.username ?? null,
+      token: creds?.token ?? null,
+    }),
   pullWithToken: (path: string, remoteName: string, branch: string, username: string, token: string) =>
     invoke<boolean>("pull_with_token", { path, remoteName, branch, username, token }),
 

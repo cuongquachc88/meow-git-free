@@ -17,6 +17,12 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            // accounts
+            check_repo_access,
+            // config
+            list_git_config,
+            set_git_config,
+            unset_git_config,
             // repo
             open_repo,
             init_repo,
@@ -31,6 +37,7 @@ pub fn run() {
             create_branch,
             checkout_branch,
             delete_branch,
+            is_branch_merged,
             rename_branch,
             // staging & commits
             get_status,
@@ -58,6 +65,7 @@ pub fn run() {
             push_tag,
             push_tag_with_token,
             delete_remote_tag,
+            delete_remote_branch,
             delete_remote_tag_with_token,
             pull_branch,
             pull_with_token,

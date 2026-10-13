@@ -7,7 +7,8 @@ import { clearSessionToken, readStoredToken } from "../../lib/accountToken";
 import { clearPatAutoDismissed, clearPatAutoShown } from "../../lib/requestAccountPat";
 import { git } from "../../ipc/git";
 import { ensureRemoteBeforeSync } from "../../lib/ensureRemote";
-import { isNoRemoteError, resolveRemoteName } from "../../lib/remoteSync";
+import { isNoRemoteError, isRemoteNotFoundError, resolveRemoteName } from "../../lib/remoteSync";
+import { explainNotFound } from "../../lib/orgAccess";
 import { pickAccountIdWithToken } from "../../lib/accountToken";
 import { requestAccountPatForAuth } from "../../lib/requestAccountPat";
 import { useAccountTokenStatus } from "../../hooks/useAccountTokenStatus";
@@ -24,6 +25,7 @@ import { AppLogo } from "../shared/AppLogo";
 import { AnimatedDots } from "../shared/AnimatedDots";
 import {
   IconAccount,
+  IconSettings,
   IconBranchLocal,
   IconCommit,
   IconFetch,
@@ -48,7 +50,7 @@ export function ToolBar({
 }) {
   const { activeRepoPath, refreshAfterRemoteSync, refreshLog, refreshBranches, refreshStatus, branches } =
     useRepoStore();
-  const { openCommitDialog, openBranchDialog, openMergeDialog, toggleAccountManager, theme, setTheme } =
+  const { openCommitDialog, openBranchDialog, openMergeDialog, openConfigDialog, toggleAccountManager, theme, setTheme } =
     useUIStore();
   const { getAccountForRepo, accounts, bindRepoToAccount } = useAccountStore();
 
@@ -78,7 +80,18 @@ export function ToolBar({
     if (toolbarAccount) {
       const token = await readStoredToken(toolbarAccount.id);
       if (token) {
-        await git.fetchWithToken(activeRepoPath, remote, toolbarAccount.username, token);
+        try {
+          await git.fetchWithToken(activeRepoPath, remote, toolbarAccount.username, token);
+        } catch (e) {
+          if (isRemoteNotFoundError(e)) {
+            const explained = await explainNotFound(activeRepoPath, {
+              username: toolbarAccount.username,
+              token,
+            });
+            if (explained) throw explained;
+          }
+          throw e;
+        }
         await refreshAfterRemoteSync();
         return;
       }
@@ -106,7 +119,7 @@ export function ToolBar({
         }
       }
       showSyncToast("Fetch failed", "err");
-      alert(`Fetch failed: ${e}`);
+      alert(`Fetch failed: ${describeSyncError(e) ?? e}`);
     } finally {
       setSyncOp(null);
     }
@@ -394,6 +407,14 @@ export function ToolBar({
       </button>
       <button onClick={cycleTheme} className="glass-btn w-10 h-10 flex items-center justify-center p-0" title={`Theme: ${theme}`}>
         {theme === "dark" ? <IconMoon size={22} /> : theme === "light" ? <IconSun size={22} /> : <IconThemeAuto size={22} />}
+      </button>
+      <button
+        onClick={openConfigDialog}
+        disabled={!activeRepoPath}
+        className="glass-btn w-10 h-10 flex items-center justify-center p-0"
+        title="Git config"
+      >
+        <IconSettings size={22} />
       </button>
       <button onClick={toggleAccountManager} className="glass-btn w-10 h-10 flex items-center justify-center p-0" title="Accounts">
         <IconAccount size={22} />

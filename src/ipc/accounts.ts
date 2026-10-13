@@ -8,7 +8,17 @@ export interface HostOrganization {
   name: string;
 }
 
+export interface RepoAccess {
+  status: number;
+  canPush: boolean | null;
+  scopes: string | null;
+  ssoUrl: string | null;
+  tokenLogin: string | null;
+}
+
 export const accounts = {
+  checkRepoAccess: (token: string, owner: string, repo: string, baseUrl?: string | null) =>
+    invoke<RepoAccess>("check_repo_access", { token, owner, repo, baseUrl: baseUrl ?? null }),
   storeToken: (accountId: string, token: string) =>
     invoke<void>("store_account_token", { ...tokenArgs(accountId), token }),
   getToken: (accountId: string) => invoke<string>("get_account_token", tokenArgs(accountId)),

@@ -1,4 +1,4 @@
-use crate::git::{blame, branches, commits, diff, merge, remotes, repo, staging, submodules, tags};
+use crate::git::{blame, branches, commits, config, diff, merge, remotes, repo, staging, submodules, tags};
 use serde_json::Value;
 
 #[tauri::command]
@@ -54,6 +54,11 @@ pub fn checkout_branch(path: String, name: String) -> Result<(), String> {
 #[tauri::command]
 pub fn delete_branch(path: String, name: String) -> Result<(), String> {
     branches::delete_branch(&path, &name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn is_branch_merged(path: String, name: String) -> Result<bool, String> {
+    branches::is_branch_merged(&path, &name).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -275,4 +280,34 @@ pub fn blame_file(path: String, file: String) -> Result<Vec<blame::BlameLine>, S
 #[tauri::command]
 pub fn read_blob_at(path: String, file: String, commit_ref: String) -> Result<String, String> {
     blame::read_blob_at(&path, &file, &commit_ref).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn list_git_config(path: String, scope: String) -> Result<Vec<config::ConfigEntry>, String> {
+    config::list_config(&path, &scope).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn set_git_config(path: String, scope: String, key: String, value: String) -> Result<(), String> {
+    config::set_config(&path, &scope, &key, &value).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn unset_git_config(path: String, scope: String, key: String) -> Result<(), String> {
+    config::unset_config(&path, &scope, &key).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn delete_remote_branch(
+    path: String,
+    remote_name: String,
+    branch: String,
+    username: Option<String>,
+    token: Option<String>,
+) -> Result<(), String> {
+    let creds = match (username.as_deref(), token.as_deref()) {
+        (Some(u), Some(t)) => Some((u, t)),
+        _ => None,
+    };
+    remotes::delete_remote_branch(&path, &remote_name, &branch, creds).map_err(|e| e.to_string())
 }
