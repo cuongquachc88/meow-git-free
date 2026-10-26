@@ -397,6 +397,15 @@ export function Sidebar({ onOpenRepo, onHide }: { onOpenRepo: () => void; onHide
                         origin
                       </span>
                     )}
+                    <button
+                      type="button"
+                      onClick={() => void navigator.clipboard.writeText(t.name)}
+                      className="opacity-0 group-hover:opacity-100 text-[9px] px-1.5 py-0.5 rounded shrink-0"
+                      style={{ color: "var(--text-muted)" }}
+                      title="Copy tag name"
+                    >
+                      Copy
+                    </button>
                     {t.local && (
                       <button
                         type="button"

@@ -115,6 +115,13 @@ function CommitContextMenu({
         });
       },
     },
+    ...tagsOnCommit.map((name) => ({
+      label: tagsOnCommit.length > 1 ? `Copy tag name: ${name}` : "Copy tag name",
+      icon: <IconTag size={15} strokeWidth={1.5} />,
+      action: async () => {
+        await navigator.clipboard.writeText(name);
+      },
+    })),
     ...(tagsOnCommit.length > 0
       ? [
           {
