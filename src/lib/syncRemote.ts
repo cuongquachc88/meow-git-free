@@ -55,10 +55,11 @@ export async function pushRepoBranch(
   branchName: string,
   getAccountForRepo: SyncAccountLookup,
   toolbarAccountId?: string | null,
+  force = false,
 ): Promise<void> {
   const doPush = async (fresh?: boolean) => {
     const creds = await credsForRepo(activeRepoPath, getAccountForRepo, toolbarAccountId, fresh);
-    await pushBranch(activeRepoPath, branchName, creds);
+    await pushBranch(activeRepoPath, branchName, creds, force);
   };
 
   if (!(await ensureRemoteBeforeSync(activeRepoPath))) {

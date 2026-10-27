@@ -70,7 +70,7 @@ describe("pushBranch", () => {
 
   it("calls pushWithToken on origin when creds provided", async () => {
     await pushBranch("/repo", "main", { username: "u", token: "t" });
-    expect(pushWithToken).toHaveBeenCalledWith("/repo", "origin", "main", "u", "t");
+    expect(pushWithToken).toHaveBeenCalledWith("/repo", "origin", "main", "u", "t", false);
   });
 
   it("requires token for HTTPS origin without creds", async () => {
@@ -84,7 +84,7 @@ describe("pushBranch", () => {
     ]);
     pushBranchCmd.mockResolvedValue(undefined);
     await pushBranch("/repo", "main", null);
-    expect(pushBranchCmd).toHaveBeenCalledWith("/repo", "origin", "main");
+    expect(pushBranchCmd).toHaveBeenCalledWith("/repo", "origin", "main", false);
   });
 
   it("surfaces error when token push fails", async () => {

@@ -157,13 +157,13 @@ pub fn fetch_with_token(path: String, remote_name: String, username: String, tok
 }
 
 #[tauri::command]
-pub fn push_with_token(path: String, remote_name: String, branch: String, username: String, token: String) -> Result<(), String> {
-    remotes::push_with_token(&path, &remote_name, &branch, &username, &token).map_err(|e| e.to_string())
+pub fn push_with_token(path: String, remote_name: String, branch: String, username: String, token: String, force: bool) -> Result<(), String> {
+    remotes::push_with_token(&path, &remote_name, &branch, &username, &token, force).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn push_branch(path: String, remote_name: String, branch: String) -> Result<(), String> {
-    remotes::push_branch(&path, &remote_name, &branch).map_err(|e| e.to_string())
+pub fn push_branch(path: String, remote_name: String, branch: String, force: bool) -> Result<(), String> {
+    remotes::push_branch(&path, &remote_name, &branch, force).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

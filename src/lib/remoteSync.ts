@@ -104,6 +104,7 @@ export async function pushBranch(
   activeRepoPath: string,
   branchName: string,
   creds: { username: string; token: string; accountId?: string } | null,
+  force = false,
 ): Promise<void> {
   const remoteName = await resolveRemoteName(activeRepoPath);
   const needsToken = await remoteUrlIsHttp(activeRepoPath, remoteName);
@@ -112,10 +113,10 @@ export async function pushBranch(
   }
   try {
     if (creds) {
-      await git.pushWithToken(activeRepoPath, remoteName, branchName, creds.username, creds.token);
+      await git.pushWithToken(activeRepoPath, remoteName, branchName, creds.username, creds.token, force);
       return;
     }
-    await git.pushBranch(activeRepoPath, remoteName, branchName);
+    await git.pushBranch(activeRepoPath, remoteName, branchName, force);
   } catch (e) {
     const detail = e instanceof Error ? e.message : String(e);
     throw wrapPushError(detail, !!creds);

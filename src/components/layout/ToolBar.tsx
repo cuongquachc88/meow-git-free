@@ -217,8 +217,16 @@ export function ToolBar({
     }
   };
 
-  const handlePush = async () => {
+  const handlePush = async (force = false) => {
     if (!activeRepoPath || !headBranch || syncBusy) return;
+    if (
+      force &&
+      !window.confirm(
+        `Force push "${headBranch.name}" to origin?\n\nThis overwrites the remote branch history and can discard other people's commits.`,
+      )
+    ) {
+      return;
+    }
 
     const runPush = async () => {
       await pushRepoBranch(
@@ -226,12 +234,13 @@ export function ToolBar({
         headBranch.name,
         getAccountForRepo,
         toolbarAccountId || null,
+        force,
       );
       await refreshAfterRemoteSync();
     };
 
     setSyncOp("push");
-    showSyncToast("Pushing…", "busy");
+    showSyncToast(force ? "Force pushing…" : "Pushing…", "busy");
     try {
       await runPush();
       showSyncToast("Push complete", "ok");
@@ -387,6 +396,15 @@ export function ToolBar({
             icon={<IconPush size={14} />}
             onClick={() => void handlePush()}
           />
+          <button
+            onClick={() => void handlePush(true)}
+            disabled={syncBusy || !headBranch}
+            className={gitBtn}
+            title="Force push current branch (overwrites remote history)"
+            style={{ color: "rgba(239,68,68,0.85)" }}
+          >
+            <IconPush size={14} /><span>Force</span>
+          </button>
           <div className="toolbar-divider mx-0.5 shrink-0" />
           <button onClick={() => openBranchDialog()} className={gitBtn} title="Create branch">
             <IconBranchLocal size={14} /><span>Branch</span>

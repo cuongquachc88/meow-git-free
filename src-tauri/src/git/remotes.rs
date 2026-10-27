@@ -180,6 +180,12 @@ fn bail_if_push_rejected(rejection: Rc<RefCell<Option<String>>>) -> Result<()> {
     Ok(())
 }
 
+/// Leading `+` makes the push a force push (overwrites non-fast-forward remote history).
+fn branch_refspec(branch: &str, force: bool) -> String {
+    let plus = if force { "+" } else { "" };
+    format!("{plus}refs/heads/{branch}:refs/heads/{branch}")
+}
+
 fn local_branch_oid(repo: &Repository, branch: &str) -> Result<Oid> {
     Ok(repo
         .find_branch(branch, BranchType::Local)?
@@ -225,7 +231,7 @@ fn finish_push(path: &str, remote_name: &str, branch: &str) -> Result<()> {
 }
 
 /// Push current branch using explicit username + PAT token
-pub fn push_with_token(path: &str, remote_name: &str, branch: &str, username: &str, token: &str) -> Result<()> {
+pub fn push_with_token(path: &str, remote_name: &str, branch: &str, username: &str, token: &str, force: bool) -> Result<()> {
     let repo = Repository::open(path)?;
     let mut remote = repo.find_remote(remote_name)?;
     let remote_url = remote.url().unwrap_or("").to_string();
@@ -239,7 +245,7 @@ pub fn push_with_token(path: &str, remote_name: &str, branch: &str, username: &s
     let rejection = track_push_rejection(&mut callbacks);
     let mut push_opts = git2::PushOptions::new();
     push_opts.remote_callbacks(callbacks);
-    let refspec = format!("refs/heads/{}:refs/heads/{}", branch, branch);
+    let refspec = branch_refspec(branch, force);
     remote.push(&[&refspec], Some(&mut push_opts))?;
     bail_if_push_rejected(rejection)?;
     drop(remote);
@@ -374,7 +380,7 @@ pub fn delete_remote_branch(
 }
 
 /// Push using SSH agent / system credential helper (same as fetch).
-pub fn push_branch(path: &str, remote_name: &str, branch: &str) -> Result<()> {
+pub fn push_branch(path: &str, remote_name: &str, branch: &str, force: bool) -> Result<()> {
     let repo = Repository::open(path)?;
     let mut remote = repo.find_remote(remote_name)?;
     let mut callbacks = git2::RemoteCallbacks::new();
@@ -382,7 +388,7 @@ pub fn push_branch(path: &str, remote_name: &str, branch: &str) -> Result<()> {
     let rejection = track_push_rejection(&mut callbacks);
     let mut push_opts = git2::PushOptions::new();
     push_opts.remote_callbacks(callbacks);
-    let refspec = format!("refs/heads/{}:refs/heads/{}", branch, branch);
+    let refspec = branch_refspec(branch, force);
     remote.push(&[&refspec], Some(&mut push_opts))?;
     bail_if_push_rejected(rejection)?;
     drop(remote);

@@ -69,12 +69,12 @@ export const git = {
   fetchRemote: (path: string, remoteName: string) => invoke<void>("fetch_remote", { path, remoteName }),
   fetchWithToken: (path: string, remoteName: string, username: string, token: string) =>
     invoke<void>("fetch_with_token", { path, remoteName, username, token }),
-  pushWithToken: (path: string, remoteName: string, branch: string, username: string, token: string) =>
-    invoke<void>("push_with_token", { path, remoteName, branch, username, token }),
+  pushWithToken: (path: string, remoteName: string, branch: string, username: string, token: string, force = false) =>
+    invoke<void>("push_with_token", { path, remoteName, branch, username, token, force }),
   pullBranch: (path: string, remoteName: string, branch: string) =>
     invoke<boolean>("pull_branch", { path, remoteName, branch }),
-  pushBranch: (path: string, remoteName: string, branch: string) =>
-    invoke<void>("push_branch", { path, remoteName, branch }),
+  pushBranch: (path: string, remoteName: string, branch: string, force = false) =>
+    invoke<void>("push_branch", { path, remoteName, branch, force }),
   pushTag: (path: string, remoteName: string, tagName: string) =>
     invoke<void>("push_tag", { path, remoteName, tagName }),
   pushTagWithToken: (path: string, remoteName: string, tagName: string, username: string, token: string) =>
