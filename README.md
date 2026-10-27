@@ -78,7 +78,7 @@ Full documentation lives in [`docs/`](docs/):
 
 ## Releasing
 
-Pushing a tag matching `release-v*.*.*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which builds macOS (DMG, Apple Silicon) and Windows (NSIS) installers and attaches them to a GitHub Release.
+Pushing a tag matching `release-v*.*.*` triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), which runs the tests, then builds macOS DMG installers (Apple Silicon and Intel) and attaches them to a GitHub Release.
 
 ```bash
 git tag release-v0.2.0

@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 ## [Unreleased]
 
 ### Added
+- Force push button in the toolbar (confirmation required)
+- Copy tag name from the sidebar and commit context menu
+- Release pipeline is macOS-only: tests gate Apple Silicon + Intel DMG builds
 - Open-source project documentation (README, CONTRIBUTING, docs/ architecture & build guides, MIT license)
 
 ## [0.1.0] - 2026-09-27

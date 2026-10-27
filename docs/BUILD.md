@@ -1,6 +1,6 @@
 # Build & Release
 
-This document covers building Meow Git locally on macOS and Windows, and how the CI release pipeline works.
+This document covers building Meow Git locally on macOS and Windows, and how the CI release pipeline (macOS DMG) works.
 
 ## Prerequisites (all platforms)
 
@@ -94,14 +94,24 @@ git tag release-v0.2.0
 git push origin release-v0.2.0
 ```
 
+The tag must be exactly `release-v<major>.<minor>.<patch>` (e.g. `release-v1.2.3`); anything else fails the version step.
+
 **What it does:**
 
-1. Validates the tag format and derives the version number.
-2. Updates `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` to that version.
-3. Builds in parallel on `macos-latest` (target `aarch64-apple-darwin`, `.dmg` bundle) and `windows-latest` (`.exe` NSIS installer).
-4. Publishes a GitHub Release (not a draft, not a prerelease) with both installers attached.
+1. **Test job** — runs the frontend (Vitest) and Rust (`cargo test`) suites on `macos-latest`. The build jobs only start if this passes.
+2. **Release job** — runs in parallel for Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`):
+   1. Validates the tag and derives the version number.
+   2. Updates `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` to that version (in the CI checkout only; nothing is committed back).
+   3. Builds the `.dmg` bundle with `tauri-action`.
+   4. Attaches it to a GitHub Release named `Meow Git release-vX.Y.Z` (not a draft, not a prerelease).
 
-**Optional signing secrets** (configure in the repo's GitHub Actions secrets if you want signed/notarized builds): `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`, `WINDOWS_CERTIFICATE`, `WINDOWS_CERTIFICATE_PASSWORD`. Builds run fine without them — artifacts will simply be unsigned.
+**Output assets:** `Meow Git_<version>_aarch64.dmg` and `Meow Git_<version>_x64.dmg`.
+
+**Optional signing secrets** (repo → Settings → Secrets and variables → Actions): `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`. Builds run fine without them, but the DMGs are unsigned: users must right-click the app → **Open** on first launch, or run `xattr -dr com.apple.quarantine "/Applications/Meow Git.app"`.
+
+**Re-running a release:** delete the GitHub Release and the tag (`git push --delete origin release-vX.Y.Z`), then re-tag and push.
+
+> Windows installers are not built in CI. To build one locally, see [Windows](#windows) above.
 
 ## Running tests before a release
 
