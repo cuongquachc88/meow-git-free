@@ -493,3 +493,57 @@ mod delete_branch_tests {
         assert!(delete_remote_branch("/nonexistent", "origin", "HEAD", None).is_err());
     }
 }
+
+#[cfg(test)]
+mod force_push_tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn commit(repo: &Repository, msg: &str, parents: &[Oid]) -> Oid {
+        let sig = git2::Signature::now("T", "t@t.com").unwrap();
+        let tree_id = repo.index().unwrap().write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let parent_commits: Vec<git2::Commit> =
+            parents.iter().map(|p| repo.find_commit(*p).unwrap()).collect();
+        let refs: Vec<&git2::Commit> = parent_commits.iter().collect();
+        repo.commit(Some("HEAD"), &sig, &sig, msg, &tree, &refs).unwrap()
+    }
+
+    #[test]
+    fn refspec_has_plus_only_when_forced() {
+        assert_eq!(branch_refspec("main", false), "refs/heads/main:refs/heads/main");
+        assert_eq!(branch_refspec("main", true), "+refs/heads/main:refs/heads/main");
+    }
+
+    #[test]
+    fn force_push_overwrites_diverged_remote_branch() {
+        let bare_dir = TempDir::new().unwrap();
+        let bare = Repository::init_bare(bare_dir.path()).unwrap();
+        let work_dir = TempDir::new().unwrap();
+        let path = work_dir.path().to_str().unwrap();
+        let repo = Repository::init(path).unwrap();
+        repo.remote("origin", bare_dir.path().to_str().unwrap()).unwrap();
+
+        let base = commit(&repo, "base", &[]);
+        let branch = repo.head().unwrap().shorthand().unwrap().to_string();
+        push_branch(path, "origin", &branch, false).unwrap();
+
+        // Rewrite history locally: replace the tip with a sibling commit.
+        let old_tip = commit(&repo, "old tip", &[base]);
+        push_branch(path, "origin", &branch, false).unwrap();
+        repo.reset(&repo.find_object(base, None).unwrap(), git2::ResetType::Soft, None).unwrap();
+        let new_tip = commit(&repo, "rewritten tip", &[base]);
+        assert_ne!(old_tip, new_tip);
+
+        assert!(push_branch(path, "origin", &branch, false).is_err(), "plain push must be rejected");
+
+        push_branch(path, "origin", &branch, true).unwrap();
+        let remote_oid = bare
+            .find_reference(&format!("refs/heads/{branch}"))
+            .unwrap()
+            .peel_to_commit()
+            .unwrap()
+            .id();
+        assert_eq!(remote_oid, new_tip);
+    }
+}

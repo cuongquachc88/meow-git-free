@@ -110,3 +110,23 @@ describe("pullBranch", () => {
     await expect(pullBranch("/repo", "feature", null)).rejects.toThrow(/HTTPS_REMOTE_NEEDS_TOKEN/);
   });
 });
+
+describe("pushBranch force", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    pushWithToken.mockReset().mockResolvedValue(undefined);
+    listRemotes.mockResolvedValue([{ name: "origin", url: "https://github.com/a/b.git", pushUrl: null }]);
+  });
+
+  it("passes force=true to pushWithToken", async () => {
+    await pushBranch("/repo", "main", { username: "u", token: "t" }, true);
+    expect(pushWithToken).toHaveBeenCalledWith("/repo", "origin", "main", "u", "t", true);
+  });
+
+  it("passes force=true to system push for SSH origin", async () => {
+    listRemotes.mockResolvedValue([{ name: "origin", url: "git@github.com:a/b.git", pushUrl: null }]);
+    pushBranchCmd.mockResolvedValue(undefined);
+    await pushBranch("/repo", "main", null, true);
+    expect(pushBranchCmd).toHaveBeenCalledWith("/repo", "origin", "main", true);
+  });
+});
