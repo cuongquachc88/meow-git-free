@@ -1,12 +1,11 @@
-# Build macOS DMG + Windows NSIS when a release tag is pushed, then attach artifacts to a GitHub Release.
+# Build macOS DMG installers when a release tag is pushed, then attach them to a GitHub Release.
 #
 # Usage:
 #   git tag release-v0.1.0
 #   git push origin release-v0.1.0
 #
-# Optional signing (not required for CI artifacts):
+# Optional signing / notarization (unsigned DMGs are built when these secrets are absent):
 #   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
-#   WINDOWS_CERTIFICATE, WINDOWS_CERTIFICATE_PASSWORD
 
 name: Release
 
@@ -20,21 +19,36 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test:
+    name: Test
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Frontend tests
+        run: bun run test
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Rust tests
+        run: bun run test:rust
+
   release:
+    name: DMG (${{ matrix.arch }})
+    needs: test
     permissions:
       contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
-            rust_targets: aarch64-apple-darwin
-            tauri_args: "--target aarch64-apple-darwin --bundles dmg"
-          - platform: windows-latest
-            rust_targets: ""
-            tauri_args: "--bundles nsis"
-
-    runs-on: ${{ matrix.platform }}
+          - arch: aarch64
+            rust_target: aarch64-apple-darwin
+          - arch: x86_64
+            rust_target: x86_64-apple-darwin
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -63,40 +77,39 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust_targets }}
+          targets: ${{ matrix.rust_target }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+          key: ${{ matrix.rust_target }}
 
-      - name: Build and upload release assets
+      - name: Build DMG and upload to release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # macOS code signing (optional)
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          # Windows code signing (optional)
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Meow Git ${{ github.ref_name }}
           releaseBody: |
-            Desktop builds for **Meow Git** `${{ github.ref_name }}`.
+            macOS builds for **Meow Git** `${{ github.ref_name }}`.
 
-            | Platform | Asset |
+            | Mac | Asset |
             | --- | --- |
-            | macOS (Apple Silicon) | `.dmg` |
-            | Windows | `.exe` (NSIS installer) |
+            | Apple Silicon (M1+) | `*_aarch64.dmg` |
+            | Intel | `*_x64.dmg` |
+
+            Unsigned builds: on first launch, right-click the app → Open (or run `xattr -dr com.apple.quarantine "/Applications/Meow Git.app"`).
 
             Commit: ${{ github.sha }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: false
-          args: ${{ matrix.tauri_args }}
+          args: --target ${{ matrix.rust_target }} --bundles dmg
