@@ -197,6 +197,16 @@ public struct GitClient: Sendable {
         try await read { try Git2.pushForceWithLease($0, remote: remote, branch: branch, credentials: creds) }
     }
 
+    /// Edit the message of any commit on the current branch (rewrites it and the commits above it).
+    public func reword(_ commit: String, message: String) async throws {
+        try await read { try Git2.reword($0, commit: commit, message: message) }
+    }
+
+    /// Fold the staged changes into an earlier commit of the current branch.
+    public func fixup(into commit: String) async throws {
+        try await read { try Git2.fixup($0, into: commit) }
+    }
+
     public func pushTag(remote: String, tag: String) async throws {
         let creds = credentials
         try await read { try Git2.pushRefspecs($0, remote: remote, specs: ["refs/tags/\(tag):refs/tags/\(tag)"], credentials: creds) }

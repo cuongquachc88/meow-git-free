@@ -575,3 +575,88 @@ final class HostAPITests: XCTestCase {
         XCTAssertNil(RemoteURL.parse("/local/path"))
     }
 }
+
+final class RewriteTests: XCTestCase {
+    private func makeRepo() async throws -> GitClient {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("meowgit-\(UUID().uuidString)").path
+        let repo = try await GitClient.initRepo(path: dir)
+        _ = try GitProcess.run(["config", "user.name", "Test"], in: dir)
+        _ = try GitProcess.run(["config", "user.email", "t@example.com"], in: dir)
+        _ = try GitProcess.run(["checkout", "-q", "-b", "main"], in: dir)
+        return repo
+    }
+    private func write(_ c: GitClient, _ f: String, _ t: String) throws {
+        try t.write(toFile: c.path + "/" + f, atomically: true, encoding: .utf8)
+    }
+    private func commit(_ c: GitClient, _ f: String, _ t: String, _ msg: String) async throws {
+        try write(c, f, t); try await c.stageAll(); try await c.commit(message: msg)
+    }
+    private func git(_ c: GitClient, _ args: [String]) throws -> String {
+        try GitProcess.run(args, in: c.path).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func testRewordMiddleCommit() async throws {
+        let c = try await makeRepo()
+        try await commit(c, "a.txt", "1\n", "c1")
+        try await commit(c, "b.txt", "2\n", "c2")
+        try await commit(c, "c.txt", "3\n", "c3")
+        let before = try await c.log()
+        let treeBefore = try git(c, ["rev-parse", "HEAD^{tree}"])
+
+        try await c.reword(before[1].id, message: "c2 renamed\n\nwith body")
+
+        let after = try await c.log()
+        XCTAssertEqual(after.map(\.summary), ["c3", "c2 renamed", "c1"])
+        XCTAssertEqual(after[1].message, "c2 renamed\n\nwith body")
+        XCTAssertEqual(after[2].id, before[2].id)                 // below the target: untouched
+        XCTAssertNotEqual(after[0].id, before[0].id)              // above: replayed
+        XCTAssertEqual(after[0].authorName, "Test")
+        XCTAssertEqual(try git(c, ["rev-parse", "HEAD^{tree}"]), treeBefore)
+        let status = try await c.status()
+        XCTAssertTrue(status.isEmpty)
+    }
+
+    func testRewordHeadAndRejectsUnknownCommit() async throws {
+        let c = try await makeRepo()
+        try await commit(c, "a.txt", "1\n", "c1")
+        try await commit(c, "b.txt", "2\n", "c2")
+        let log = try await c.log()
+        try await c.reword(log[0].id, message: "c2 better")
+        let after = try await c.log()
+        XCTAssertEqual(after.map(\.summary), ["c2 better", "c1"])
+        do { try await c.reword(String(repeating: "0", count: 40), message: "x"); XCTFail("expected error") } catch {}
+    }
+
+    func testFixupFoldsStagedChangeIntoOlderCommit() async throws {
+        let c = try await makeRepo()
+        try await commit(c, "a.txt", "1\n", "c1")
+        try await commit(c, "b.txt", "2\n", "c2")
+        try await commit(c, "c.txt", "3\n", "c3")
+        let log = try await c.log()
+        try write(c, "d.txt", "late\n"); try await c.stage("d.txt")
+        try write(c, "c.txt", "3 edited, unstaged\n")
+
+        try await c.fixup(into: log[2].id)                         // into c1
+
+        let after = try await c.log()
+        XCTAssertEqual(after.map(\.summary), ["c3", "c2", "c1"])
+        XCTAssertTrue(try git(c, ["show", "--name-only", "--format=", after[2].id]).contains("d.txt"))
+        XCTAssertEqual(try git(c, ["status", "--porcelain"]), "M c.txt")   // staged part consumed, unstaged kept
+        XCTAssertEqual(try String(contentsOfFile: c.path + "/c.txt", encoding: .utf8), "3 edited, unstaged\n")
+    }
+
+    func testFixupConflictAndEmptyLeaveRepoUntouched() async throws {
+        let c = try await makeRepo()
+        try await commit(c, "a.txt", "1\n", "c1")
+        try await commit(c, "a.txt", "2\n", "c2")
+        let log = try await c.log()
+        do { try await c.fixup(into: log[1].id); XCTFail("nothing staged") } catch {}
+
+        try write(c, "a.txt", "3\n"); try await c.stage("a.txt")
+        do { try await c.fixup(into: log[1].id); XCTFail("expected conflict") }
+        catch { XCTAssertTrue("\(error)".contains("conflict") || (error as? GitError)?.stderr.contains("conflict") == true) }
+        let same = try await c.log()
+        XCTAssertEqual(same.map(\.id), log.map(\.id))
+        XCTAssertEqual(try git(c, ["status", "--porcelain"]), "M  a.txt")
+    }
+}

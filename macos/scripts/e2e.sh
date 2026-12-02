@@ -18,10 +18,15 @@ for args in "" "--tab changes --select-file" "--tab files --select-first" "--sel
   # shellcheck disable=SC2086
   "$BIN" --open "$R" $args >"$T/out.log" 2>&1 &
   PID=$!
-  sleep 5
-  kill -0 $PID 2>/dev/null || { cat "$T/out.log"; fail "app exited early for args: '$args'"; }
-  WINDOWS=$(osascript -e 'tell application "System Events" to count windows of (first process whose unix id is '$PID')' 2>/dev/null || echo 1)
+  WINDOWS=0
+  for _ in $(seq 1 20); do   # the window can take a few seconds to appear
+    sleep 1
+    kill -0 $PID 2>/dev/null || { cat "$T/out.log"; fail "app exited early for args: '$args'"; }
+    WINDOWS=$(osascript -e 'tell application "System Events" to count windows of (first process whose unix id is '$PID')' 2>/dev/null || echo 0)
+    [ "${WINDOWS:-0}" -ge 1 ] && break
+  done
   [ "${WINDOWS:-0}" -ge 1 ] || fail "no window for args: '$args'"
+  sleep 2; kill -0 $PID 2>/dev/null || fail "app crashed after opening for args: '$args'"
   echo "ok: '$args' (pid $PID, windows $WINDOWS)"
   kill $PID 2>/dev/null || true; wait $PID 2>/dev/null || true
 done

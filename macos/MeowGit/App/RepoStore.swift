@@ -247,8 +247,45 @@ final class RepoStore {
 
     func commit() async {
         let msg = commitMessage, amend = amend
-        await mutate { try await $0.commit(message: msg, amend: amend) }
-        if errorMessage == nil { commitMessage = ""; self.amend = false }
+        // Amending a commit that is already on the remote rewrites published history.
+        let headBranch = info?.headBranch
+        let published = amend && branches.contains { $0.kind == .local && $0.name == headBranch && $0.upstream != nil && ($0.ahead ?? 0) == 0 }
+        await mutate(notify: amend ? "Amended last commit" : "Committed") { try await $0.commit(message: msg, amend: amend) }
+        if errorMessage == nil {
+            commitMessage = ""; self.amend = false
+            if published { notify("Amended — the old commit is on the remote, use Force push with lease to update it") }
+        }
+    }
+
+    // MARK: Rewrite history
+
+    /// True when `commit` is already on the branch's upstream (rewriting it means the remote needs a force push).
+    func isPublished(_ commit: CommitInfo) -> Bool {
+        guard let b = branches.first(where: { $0.kind == .local && $0.name == info?.headBranch }), b.upstream != nil,
+              let idx = commits.firstIndex(where: { $0.id == commit.id }) else { return false }
+        return idx >= (b.ahead ?? 0)
+    }
+
+    private func rewriteNotice(_ base: String, published: Bool) {
+        notify(published ? base + " — it was already pushed, use Force push with lease to update origin" : base)
+    }
+
+    func reword(_ commit: CommitInfo, message: String) async {
+        let published = isPublished(commit)
+        await mutate { try await $0.reword(commit.id, message: message) }
+        if errorMessage == nil { rewriteNotice("Edited message of \(commit.shortId)", published: published) }
+    }
+
+    func fixup(into commit: CommitInfo) async {
+        let published = isPublished(commit)
+        await mutate { try await $0.fixup(into: commit.id) }
+        if errorMessage == nil { rewriteNotice("Folded staged changes into \(commit.shortId)", published: published) }
+    }
+
+    /// Jump to Changes with the last commit's message loaded for amending.
+    func startAmend() {
+        tab = .changes
+        amend = true
     }
 
     private func prefillAmend() {
@@ -293,11 +330,11 @@ final class RepoStore {
     }
     func pushTag(_ t: TagInfo) async {
         guard let remote = remotes.first?.name else { errorMessage = "No remote configured."; return }
-        await mutate { try await $0.pushTag(remote: remote, tag: t.name) }
+        await mutate(notify: "Pushed tag \(t.name) to \(remote)") { try await $0.pushTag(remote: remote, tag: t.name) }
     }
     func deleteRemoteTag(_ t: TagInfo) async {
         guard let remote = remotes.first?.name else { errorMessage = "No remote configured."; return }
-        await mutate { try await $0.deleteRemoteTag(remote: remote, tag: t.name) }
+        await mutate(notify: "Deleted tag \(t.name) on \(remote)") { try await $0.deleteRemoteTag(remote: remote, tag: t.name) }
     }
 
     // MARK: Merge state
@@ -320,7 +357,7 @@ final class RepoStore {
 
     // MARK: Remotes / sync
 
-    func fetch() async { await mutate { try await $0.fetch() } }
+    func fetch() async { await mutate(notify: "Fetched all remotes") { try await $0.fetch() } }
     func addRemote(_ name: String, url: String) async { await mutate { try await $0.addRemote(name, url: url) } }
     func removeRemote(_ r: RemoteInfo) async { await mutate { try await $0.removeRemote(r.name) } }
     func setRemoteURL(_ r: RemoteInfo, url: String) async { await mutate { try await $0.setRemoteURL(r.name, url: url) } }
@@ -333,7 +370,7 @@ final class RepoStore {
 
     func pull() async {
         guard let branch = info?.headBranch else { return }
-        await mutate { c in try await c.pull(remote: try await self.upstreamRemote(of: branch), branch: branch) }
+        await mutate(notify: "Pulled \(branch) from \(syncRemote)") { c in try await c.pull(remote: try await self.upstreamRemote(of: branch), branch: branch) }
     }
 
     // MARK: Accounts
@@ -385,14 +422,14 @@ final class RepoStore {
         switch kind {
         case .overwrite: await push(force: true)
         case .withLease:
-            await mutate { c in try await c.pushForceWithLease(remote: try await self.upstreamRemote(of: branch), branch: branch) }
+            await mutate(notify: "Force pushed \(branch) to \(syncRemote) (with lease)") { c in try await c.pushForceWithLease(remote: try await self.upstreamRemote(of: branch), branch: branch) }
         }
     }
 
     func push(force: Bool = false) async {
         guard let branch = info?.headBranch else { return }
         if remotes.isEmpty { sheet = .publish; return }
-        await mutate { c in try await c.push(remote: try await self.upstreamRemote(of: branch), branch: branch, force: force) }
+        await mutate(notify: "\(force ? "Force pushed" : "Pushed") \(branch) to \(syncRemote)") { c in try await c.push(remote: try await self.upstreamRemote(of: branch), branch: branch, force: force) }
     }
 
     // MARK: Config
@@ -413,12 +450,26 @@ final class RepoStore {
 
     // MARK: Plumbing
 
-    private func mutate(_ op: @escaping @Sendable (GitClient) async throws -> some Any) async {
+    struct Toast: Identifiable, Equatable { let id = UUID(); let message: String }
+    /// Short confirmation shown after a successful action (push, pull, …); clears itself.
+    var toast: Toast?
+
+    func notify(_ message: String) {
+        let t = Toast(message: message)
+        toast = t
+        Task { try? await Task.sleep(for: .seconds(3.5)); if toast == t { toast = nil } }
+    }
+
+    /// Remote that pull/push talk to.
+    private var syncRemote: String { remotes.contains { $0.name == "origin" } ? "origin" : remotes.first?.name ?? "origin" }
+
+    private func mutate(notify message: String? = nil, _ op: @escaping @Sendable (GitClient) async throws -> some Any) async {
         guard let client else { return }
         await run {
             _ = try await op(client)
             try await self.reload()
         }
+        if errorMessage == nil, let message { notify(message) }
         if errorMessage != nil { try? await reload() }   // conflicts leave the repo mid-operation; show that state
         if !conflicts.isEmpty && sheet == nil && errorMessage != nil { tab = .changes }
     }

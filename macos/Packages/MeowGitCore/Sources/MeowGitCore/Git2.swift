@@ -1039,6 +1039,163 @@ enum Git2 {
         if box.failure < 0 { throw lastError(box.failure, "submodule update") }
     }
 
+    // MARK: Rewrite history (reword / fixup)
+
+    /// Rebuilds `target..HEAD` on top of `newTarget`, replaying each commit in memory so a conflict leaves the repo untouched.
+    /// Returns the new tip. Only linear history above `target` is supported.
+    private static func replay(_ repo: Repo, target: OpaquePointer, newTarget newTargetOid: git_oid, committer: UnsafeMutablePointer<git_signature>) throws -> git_oid {
+        // Commits above the target, newest first, along the first-parent chain.
+        var chain: [OpaquePointer] = []
+        defer { chain.forEach { git_commit_free($0) } }
+        var cur = try peelCommit(repo, "HEAD")
+        var targetId = git_commit_id(target)!.pointee
+        var curId = git_commit_id(cur)!.pointee
+        while git_oid_equal(&curId, &targetId) == 0 {
+            let parentCount = git_commit_parentcount(cur)
+            if parentCount != 1 {
+                git_commit_free(cur)
+                throw GitError(args: ["rewrite"], exitCode: 1, stderr: parentCount == 0
+                    ? "That commit isn't on the current branch's history."
+                    : "A merge commit sits above it; rewriting across merges isn't supported.")
+            }
+            chain.append(cur)
+            var parent: OpaquePointer?
+            try check(git_commit_parent(&parent, cur, 0), "rewrite")
+            cur = parent!
+            curId = git_commit_id(cur)!.pointee
+        }
+        git_commit_free(cur)
+
+        var tipOid = newTargetOid
+        for original in chain.reversed() {
+            var tip: OpaquePointer?
+            try check(git_commit_lookup(&tip, repo, &tipOid), "rewrite")
+            defer { git_commit_free(tip) }
+            var idx: OpaquePointer?
+            let rc = git_cherrypick_commit(&idx, repo, original, tip, 0, nil)
+            try check(rc, "rewrite")
+            defer { git_index_free(idx) }
+            if git_index_has_conflicts(idx) == 1 {
+                throw GitError(args: ["rewrite"], exitCode: 1, stderr:
+                    "Replaying \(shortOid(git_commit_id(original))) conflicts with the change; nothing was modified.")
+            }
+            var treeOid = git_oid()
+            try check(git_index_write_tree_to(&treeOid, idx, repo), "rewrite")
+            var tree: OpaquePointer?
+            try check(git_tree_lookup(&tree, repo, &treeOid), "rewrite")
+            defer { git_tree_free(tree) }
+            var parents: [OpaquePointer?] = [tip]
+            var out = git_oid()
+            try check(git_commit_create(&out, repo, nil, git_commit_author(original), committer, nil,
+                                        git_commit_message(original), tree, 1, &parents), "rewrite")
+            tipOid = out
+        }
+        return tipOid
+    }
+
+    private static func shortOid(_ oid: UnsafePointer<git_oid>!) -> String { String(oidString(oid).prefix(7)) }
+
+    private static func moveHead(_ repo: Repo, to oid: git_oid, message: String) throws {
+        var head: OpaquePointer?
+        try check(git_repository_head(&head, repo), "rewrite")
+        defer { git_reference_free(head) }
+        guard git_reference_is_branch(head) == 1 else {
+            throw GitError(args: ["rewrite"], exitCode: 1, stderr: "Check out a branch first; HEAD is detached.")
+        }
+        var o = oid
+        var moved: OpaquePointer?
+        try check(git_reference_set_target(&moved, head, &o, message), "rewrite")
+        git_reference_free(moved)
+    }
+
+    private static func requireClean(_ repo: Repo) throws {
+        if git_repository_state(repo) != 0 {
+            throw GitError(args: ["rewrite"], exitCode: 1, stderr: "Finish or abort the current merge/rebase first.")
+        }
+    }
+
+    /// Changes the message of any commit on the current branch and replays the commits above it.
+    static func reword(_ repo: Repo, commit spec: String, message: String) throws {
+        try requireClean(repo)
+        var sig: UnsafeMutablePointer<git_signature>?
+        try check(git_signature_default(&sig, repo), "reword")
+        defer { git_signature_free(sig) }
+        let target = try peelCommit(repo, spec)
+        defer { git_commit_free(target) }
+
+        var tree: OpaquePointer?
+        try check(git_commit_tree(&tree, target), "reword")
+        defer { git_tree_free(tree) }
+        var parents: [OpaquePointer?] = []
+        defer { parents.forEach { git_commit_free($0) } }
+        for i in 0..<git_commit_parentcount(target) {
+            var p: OpaquePointer?
+            try check(git_commit_parent(&p, target, i), "reword")
+            parents.append(p)
+        }
+        let text = message.trimmingCharacters(in: .whitespacesAndNewlines) + "\n"
+        var newTarget = git_oid()
+        try check(git_commit_create(&newTarget, repo, nil, git_commit_author(target), sig, nil, text, tree,
+                                    parents.count, &parents), "reword")
+        let tip = try replay(repo, target: target, newTarget: newTarget, committer: sig!)
+        try moveHead(repo, to: tip, message: "reword: \(shortOid(git_commit_id(target)))")
+    }
+
+    /// Folds the staged changes into an earlier commit (keeping its message) and replays the commits above it.
+    static func fixup(_ repo: Repo, into spec: String) throws {
+        try requireClean(repo)
+        var sig: UnsafeMutablePointer<git_signature>?
+        try check(git_signature_default(&sig, repo), "fixup")
+        defer { git_signature_free(sig) }
+        let target = try peelCommit(repo, spec)
+        defer { git_commit_free(target) }
+        guard git_commit_parentcount(target) <= 1 else {
+            throw GitError(args: ["fixup"], exitCode: 1, stderr: "Can't fold changes into a merge commit.")
+        }
+        let head = try peelCommit(repo, "HEAD")
+        defer { git_commit_free(head) }
+
+        var headTree: OpaquePointer?, targetTree: OpaquePointer?, indexTree: OpaquePointer?
+        try check(git_commit_tree(&headTree, head), "fixup"); defer { git_tree_free(headTree) }
+        try check(git_commit_tree(&targetTree, target), "fixup"); defer { git_tree_free(targetTree) }
+        var indexOid = git_oid()
+        try withIndex(repo) { index in try check(git_index_write_tree(&indexOid, index), "fixup") }
+        try check(git_tree_lookup(&indexTree, repo, &indexOid), "fixup"); defer { git_tree_free(indexTree) }
+        if git_oid_equal(git_tree_id(indexTree), git_tree_id(headTree)) == 1 {
+            throw GitError(args: ["fixup"], exitCode: 1, stderr: "Nothing is staged.")
+        }
+
+        // staged change = HEAD→index, applied on top of the target's tree
+        var merged: OpaquePointer?
+        try check(git_merge_trees(&merged, repo, headTree, targetTree, indexTree, nil), "fixup")
+        defer { git_index_free(merged) }
+        if git_index_has_conflicts(merged) == 1 {
+            throw GitError(args: ["fixup"], exitCode: 1, stderr:
+                "The staged changes conflict with \(shortOid(git_commit_id(target))); nothing was modified.")
+        }
+        var newTreeOid = git_oid()
+        try check(git_index_write_tree_to(&newTreeOid, merged, repo), "fixup")
+        var newTree: OpaquePointer?
+        try check(git_tree_lookup(&newTree, repo, &newTreeOid), "fixup"); defer { git_tree_free(newTree) }
+        var parents: [OpaquePointer?] = []      // empty when the target is the root commit
+        defer { parents.forEach { git_commit_free($0) } }
+        if git_commit_parentcount(target) == 1 {
+            var parent: OpaquePointer?
+            try check(git_commit_parent(&parent, target, 0), "fixup")
+            parents.append(parent)
+        }
+        var newTarget = git_oid()
+        try check(git_commit_create(&newTarget, repo, nil, git_commit_author(target), sig, nil,
+                                    git_commit_message(target), newTree, parents.count, &parents), "fixup")
+        let tip = try replay(repo, target: target, newTarget: newTarget, committer: sig!)
+        try moveHead(repo, to: tip, message: "fixup: \(shortOid(git_commit_id(target)))")
+
+        // the staged changes now live in HEAD: bring the index in line (working files stay as they are)
+        let newHead = try peelCommit(repo, "HEAD")
+        defer { git_commit_free(newHead) }
+        try check(git_reset(repo, newHead, GIT_RESET_MIXED, nil), "fixup")
+    }
+
     // MARK: Rebase
 
     static func rebase(_ repo: Repo, onto upstream: String) throws {

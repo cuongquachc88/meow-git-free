@@ -9,6 +9,8 @@ struct HistoryView: View {
     @State private var branchName = ""
     @State private var hardReset: CommitInfo?
     @State private var diffExpanded = false
+    @State private var rewordTarget: CommitInfo?
+    @State private var rewordText = ""
 
     var body: some View {
         @Bindable var store = store
@@ -47,6 +49,28 @@ struct HistoryView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .sheet(item: $rewordTarget) { c in
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Edit message of \(c.shortId)").font(.headline)
+                TextEditor(text: $rewordText).font(.body.monospaced()).frame(minHeight: 140)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(.quaternary))
+                Text(store.isPublished(c)
+                     ? "This commit is already pushed. The commits above it get new ids; push with lease afterwards."
+                     : "The commits above it get new ids.")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Spacer()
+                    Button("Cancel") { rewordTarget = nil }
+                    Button("Save") {
+                        let text = rewordText; rewordTarget = nil
+                        Task { await store.reword(c, message: text) }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(rewordText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .padding(20).frame(width: 520)
+        }
         .alert("Create tag", isPresented: Binding(get: { tagTarget != nil }, set: { if !$0 { tagTarget = nil } })) {
             TextField("Tag name", text: $tagName)
             Button("Create") {
@@ -97,6 +121,15 @@ struct HistoryView: View {
         Button("Create branch here…") { branchTarget = c }
         Button("Create tag…") { tagTarget = c }
         Divider()
+        if store.info?.headBranch != nil {
+            if c.id == store.commits.first?.id {
+                Button("Amend this commit…") { store.startAmend() }
+            } else {
+                Button("Edit message…") { rewordText = c.message; rewordTarget = c }
+                Button("Fixup staged changes into this commit") { Task { await store.fixup(into: c) } }
+                    .disabled(store.stagedFiles.isEmpty || c.parentIds.count > 1)
+            }
+        }
         Button("Cherry-pick") { Task { await store.cherryPick(c) } }
         Button("Revert") { Task { await store.revert(c) } }
         Menu("Reset current branch to here") {

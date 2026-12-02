@@ -77,6 +77,21 @@ struct RootView: View {
         } message: {
             Text(store.errorMessage ?? "")
         }
+        .overlay(alignment: .top) {
+            if let toast = store.toast {
+                Label(toast.message, systemImage: "checkmark.circle.fill")
+                    .symbolRenderingMode(.multicolor)
+                    .font(.callout.weight(.medium))
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(.green.opacity(0.5)))
+                    .shadow(radius: 8, y: 2)
+                    .padding(.top, 12)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .onTapGesture { store.toast = nil }
+            }
+        }
+        .animation(.spring(duration: 0.3), value: store.toast)
         .overlay(alignment: .bottom) {
             if store.isBusy {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Working…").font(.caption) }
