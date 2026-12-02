@@ -1,0 +1,33 @@
+name: MeowGit
+options:
+  bundleIdPrefix: com.cuongquachc
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+packages:
+  MeowGitCore:
+    path: Packages/MeowGitCore
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  MeowGit:
+    type: application
+    platform: macOS
+    sources: [MeowGit]
+    dependencies:
+      - package: MeowGitCore
+    settings:
+      base:
+        PRODUCT_NAME: Meow Git
+        PRODUCT_BUNDLE_IDENTIFIER: com.cuongquachc.meow-git.native
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Meow Git
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        ENABLE_APP_SANDBOX: NO   # shells out to /usr/bin/git and reads arbitrary repo paths
+        ENABLE_HARDENED_RUNTIME: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: "-"
