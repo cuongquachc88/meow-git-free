@@ -89,6 +89,15 @@ final class RepoStore {
         }
     }
 
+    func removeRecent(_ path: String) {
+        recents.removeAll { $0 == path }
+        UserDefaults.standard.set(recents, forKey: "recentRepos")
+    }
+    func clearRecents() {
+        recents = []
+        UserDefaults.standard.set(recents, forKey: "recentRepos")
+    }
+
     func close() {
         client = nil; info = nil; watcher = nil
         commits = []; graph = []; branches = []; tags = []; stashes = []; status = []; diffs = []

@@ -87,34 +87,3 @@ struct RootView: View {
         }
     }
 }
-
-struct WelcomeView: View {
-    @Environment(RepoStore.self) private var store
-    @State private var initPicker = false
-
-    var body: some View {
-        VStack(spacing: 18) {
-            Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 96, height: 96)
-            Text("Meow Git").font(.largeTitle.bold())
-            HStack {
-                Button("Open Repository…") { store.showOpenPanel = true }.buttonStyle(.borderedProminent)
-                Button("Clone…") { store.sheet = .clone }
-                Button("Init…") { initPicker = true }
-            }.controlSize(.large)
-            if !store.recents.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Recent").font(.headline)
-                    ForEach(store.recents, id: \.self) { path in
-                        Button { Task { await store.open(path: path) } } label: {
-                            Label(path.replacingOccurrences(of: NSHomeDirectory(), with: "~"), systemImage: "clock")
-                        }.buttonStyle(.link)
-                    }
-                }.padding(.top, 8)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .fileImporter(isPresented: $initPicker, allowedContentTypes: [.folder]) { result in
-            if case .success(let url) = result { Task { await store.initRepo(at: url.path) } }
-        }
-    }
-}
