@@ -171,3 +171,64 @@ public struct StashEntry: Hashable, Codable, Sendable, Identifiable {
         self.message = message
     }
 }
+
+public struct ConfigEntry: Hashable, Codable, Sendable, Identifiable {
+    public var key: String
+    public var value: String
+    public var id: String { key }
+    public init(key: String, value: String) { self.key = key; self.value = value }
+}
+
+public enum ConfigScope: String, Codable, Sendable { case local, global }
+
+/// Three sides of an unmerged path (nil = absent on that side, e.g. added on one branch only).
+public struct ConflictFile: Hashable, Codable, Sendable, Identifiable {
+    public var path: String
+    public var ancestor: String?
+    public var ours: String?
+    public var theirs: String?
+    public var id: String { path }
+    public init(path: String, ancestor: String? = nil, ours: String? = nil, theirs: String? = nil) {
+        self.path = path; self.ancestor = ancestor; self.ours = ours; self.theirs = theirs
+    }
+}
+
+public struct BlameLine: Hashable, Codable, Sendable, Identifiable {
+    public var lineNo: Int
+    public var commitId: String
+    public var author: String
+    public var time: Date
+    public var summary: String
+    public var content: String
+    public var id: Int { lineNo }
+    public var shortId: String { String(commitId.prefix(8)) }
+    public init(lineNo: Int, commitId: String, author: String, time: Date, summary: String, content: String) {
+        self.lineNo = lineNo; self.commitId = commitId; self.author = author
+        self.time = time; self.summary = summary; self.content = content
+    }
+}
+
+public struct SubmoduleInfo: Hashable, Codable, Sendable, Identifiable {
+    public var name: String
+    public var path: String
+    public var url: String?
+    public var headId: String?
+    public var id: String { name }
+    public init(name: String, path: String, url: String? = nil, headId: String? = nil) {
+        self.name = name; self.path = path; self.url = url; self.headId = headId
+    }
+}
+
+public struct TreeEntry: Hashable, Sendable, Identifiable {
+    public var path: String
+    public var isDirectory: Bool
+    public var id: String { path }
+    public init(path: String, isDirectory: Bool) { self.path = path; self.isDirectory = isDirectory }
+}
+
+public enum BlobContent: Sendable, Equatable {
+    case text(String)
+    case binary(size: Int)
+}
+
+public enum ConflictChoice: Sendable { case ours, theirs, both, custom(String) }

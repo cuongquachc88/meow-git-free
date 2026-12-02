@@ -2,33 +2,71 @@ import Foundation
 import MeowGitCore
 import Observation
 
+struct RefLabel: Hashable {
+    enum Kind { case head, local, remote, tag }
+    let name: String
+    let kind: Kind
+}
+
+enum Sheet: Identifiable {
+    case clone, config, remotes, submodules, conflicts
+    var id: Self { self }
+}
+
 @Observable
 @MainActor
 final class RepoStore {
-    enum Tab: Hashable { case history, changes }
+    enum Tab: Hashable { case history, changes, files }
 
     private(set) var client: GitClient?
     private(set) var info: RepoInfo?
     private(set) var commits: [CommitInfo] = []
     private(set) var graph: [GraphRow] = []
     private(set) var branches: [BranchInfo] = []
+    private(set) var remotes: [RemoteInfo] = []
     private(set) var tags: [TagInfo] = []
     private(set) var stashes: [StashEntry] = []
     private(set) var status: [FileStatus] = []
+    private(set) var conflicts: [ConflictFile] = []
+    private(set) var submodules: [SubmoduleInfo] = []
     private(set) var diffs: [FileDiff] = []
+    private(set) var refsByCommit: [String: [RefLabel]] = [:]
+
+    // Files tab
+    private(set) var tree: [TreeEntry] = []
+    private(set) var blob: BlobContent?
+    private(set) var blame: [BlameLine] = []
 
     var tab: Tab = .history
+    var sheet: Sheet?
     var selectedCommitId: String?
     var selectedFile: FileStatus?
+    var selectedTreePath: String?
+    var showBlame = false
     var commitMessage = ""
+    var amend = false { didSet { if amend { prefillAmend() } } }
+    var historyFilter = ""
     var showOpenPanel = false
     var isBusy = false
     var errorMessage: String?
     private(set) var recents: [String] = UserDefaults.standard.stringArray(forKey: "recentRepos") ?? []
+    private var watcher: FSWatcher?
 
     var stagedFiles: [FileStatus] { status.filter { $0.staged != nil } }
     var unstagedFiles: [FileStatus] { status.filter { $0.unstaged != nil } }
     var selectedCommit: CommitInfo? { commits.first { $0.id == selectedCommitId } }
+    var state: String { info?.state ?? "clean" }
+    var localBranches: [BranchInfo] { branches.filter { $0.kind == .local } }
+    var remoteBranches: [BranchInfo] { branches.filter { $0.kind == .remote } }
+
+    var filteredGraph: [GraphRow] {
+        let q = historyFilter.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return graph }
+        return graph.filter {
+            $0.commit.summary.lowercased().contains(q) || $0.commit.authorName.lowercased().contains(q)
+                || $0.commit.id.hasPrefix(q)
+        }
+    }
 
     // MARK: Lifecycle
 
@@ -39,36 +77,77 @@ final class RepoStore {
             self.info = info
             self.selectedCommitId = nil
             self.selectedFile = nil
-            self.diffs = []
+            self.selectedTreePath = nil
+            self.blob = nil; self.blame = []; self.diffs = []
             self.remember(info.path)
+            self.watch(info.path)
             try await self.reload()
         }
     }
 
-    func refresh() async { await run { try await self.reload() } }
+    func close() {
+        client = nil; info = nil; watcher = nil
+        commits = []; graph = []; branches = []; tags = []; stashes = []; status = []; diffs = []
+    }
+
+    func refresh() async { await run(showBusy: false) { try await self.reload() } }
+
+    private func watch(_ path: String) {
+        watcher = FSWatcher(path: path) { [weak self] in
+            guard let self, !self.isBusy else { return }
+            Task { await self.refresh() }
+        }
+    }
 
     private func reload() async throws {
         guard let client else { return }
         async let i = client.info()
         async let c = client.log()
         async let b = client.branches()
+        async let r = client.remotes()
         async let t = client.tags()
         async let s = client.stashList()
         async let st = client.status()
-        let (info, commits, branches, tags, stashes, status) = try await (i, c, b, t, s, st)
+        async let sm = client.submodules()
+        async let tr = client.tree()
+        let (info, commits, branches, remotes, tags, stashes, status) = try await (i, c, b, r, t, s, st)
         self.info = info
         self.commits = commits
         self.graph = GraphLayout.build(commits)
         self.branches = branches
+        self.remotes = remotes
         self.tags = tags
         self.stashes = stashes
         self.status = status
+        self.submodules = (try? await sm) ?? []
+        self.tree = (try? await tr) ?? []
+        self.refsByCommit = Self.labels(branches: branches, tags: tags, head: info.headBranch)
+
+        if info.state != "clean" || status.contains(where: { $0.unstaged == .conflicted }) {
+            conflicts = (try? await client.conflicts()) ?? []
+            if commitMessage.isEmpty, let pending = try? await client.pendingMessage() { commitMessage = pending }
+        } else {
+            conflicts = []
+        }
+
         if let sel = selectedFile, let fresh = status.first(where: { $0.path == sel.path }) {
             await loadDiff(for: fresh)
-        } else {
+        } else if selectedFile != nil {
             selectedFile = nil
             if tab == .changes { diffs = [] }
         }
+    }
+
+    private static func labels(branches: [BranchInfo], tags: [TagInfo], head: String?) -> [String: [RefLabel]] {
+        var map: [String: [RefLabel]] = [:]
+        for b in branches {
+            guard let tip = b.tipId else { continue }
+            let kind: RefLabel.Kind = b.kind == .remote ? .remote : (b.isHead ? .head : .local)
+            map[tip, default: []].append(RefLabel(name: b.name, kind: kind))
+        }
+        for t in tags { map[t.targetId, default: []].append(RefLabel(name: t.name, kind: .tag)) }
+        let order: [RefLabel.Kind: Int] = [.head: 0, .local: 1, .remote: 2, .tag: 3]
+        return map.mapValues { $0.sorted { order[$0.kind]! < order[$1.kind]! } }
     }
 
     // MARK: Selection
@@ -83,6 +162,21 @@ final class RepoStore {
         selectedFile = file
         guard let file else { diffs = []; return }
         await loadDiff(for: file)
+    }
+
+    func select(treePath: String?) async {
+        selectedTreePath = treePath
+        blob = nil; blame = []
+        guard let client, let path = treePath, tree.first(where: { $0.path == path })?.isDirectory == false else { return }
+        await run(showBusy: false) {
+            self.blob = try await client.blob(path: path)
+            if self.showBlame { self.blame = try await client.blame(path: path) }
+        }
+    }
+
+    func toggleBlame(_ on: Bool) async {
+        showBlame = on
+        await select(treePath: selectedTreePath)
     }
 
     private func loadDiff(for file: FileStatus) async {
@@ -113,50 +207,142 @@ final class RepoStore {
                         isBinary: false)
     }
 
-    // MARK: Actions
+    // MARK: Repo-level actions
+
+    func clone(url: String, into parent: String) async {
+        let name = url.split(separator: "/").last.map { String($0).replacingOccurrences(of: ".git", with: "") } ?? "repo"
+        let dest = parent + "/" + name
+        await run {
+            _ = try await GitClient.clone(url: url, to: dest)
+            await self.open(path: dest)
+        }
+    }
+
+    func initRepo(at path: String) async {
+        await run {
+            _ = try await GitClient.initRepo(path: path)
+            await self.open(path: path)
+        }
+    }
+
+    // MARK: Working tree
 
     func stage(_ f: FileStatus) async { await mutate { try await $0.stage(f.path) } }
     func unstage(_ f: FileStatus) async { await mutate { try await $0.unstage(f.path) } }
     func stageAll() async { await mutate { try await $0.stageAll() } }
     func discard(_ f: FileStatus) async { await mutate { try await $0.discard(f.path) } }
 
-    func commit(amend: Bool = false) async {
-        let msg = commitMessage
+    func commit() async {
+        let msg = commitMessage, amend = amend
         await mutate { try await $0.commit(message: msg, amend: amend) }
-        if errorMessage == nil { commitMessage = "" }
+        if errorMessage == nil { commitMessage = ""; self.amend = false }
     }
 
+    private func prefillAmend() {
+        if commitMessage.isEmpty, let last = commits.first { commitMessage = last.message }
+    }
+
+    // MARK: Branches / refs
+
     func checkout(_ b: BranchInfo) async {
-        guard b.kind == .local else { return }
-        await mutate { try await $0.checkout(b.name) }
+        if b.kind == .local {
+            await mutate { try await $0.checkout(b.name) }
+        } else {
+            // origin/feature → local "feature" tracking it (reuse the local branch if it already exists)
+            let local = b.name.split(separator: "/", maxSplits: 1).last.map(String.init) ?? b.name
+            if localBranches.contains(where: { $0.name == local }) {
+                await mutate { try await $0.checkout(local) }
+            } else {
+                await mutate { try await $0.trackRemoteBranch(b.name, as: local) }
+            }
+        }
     }
-    func createBranch(_ name: String) async {
-        await mutate { try await $0.createBranch(name); try await $0.checkout(name) }
+    func checkoutDetached(_ c: CommitInfo) async { await mutate { try await $0.checkoutDetached(c.id) } }
+    func createBranch(_ name: String, at ref: String? = nil) async {
+        await mutate { try await $0.createBranch(name, from: ref); try await $0.checkout(name) }
     }
-    func deleteBranch(_ b: BranchInfo) async { await mutate { try await $0.deleteBranch(b.name) } }
+    func deleteBranch(_ b: BranchInfo, force: Bool = false) async { await mutate { try await $0.deleteBranch(b.name, force: force) } }
+    func renameBranch(_ b: BranchInfo, to name: String) async { await mutate { try await $0.renameBranch(b.name, to: name) } }
     func merge(_ b: BranchInfo) async { await mutate { try await $0.merge(b.name) } }
+    func rebase(onto b: BranchInfo) async { await mutate { try await $0.rebase(onto: b.name) } }
     func cherryPick(_ c: CommitInfo) async { await mutate { try await $0.cherryPick(c.id) } }
     func revert(_ c: CommitInfo) async { await mutate { try await $0.revert(c.id) } }
-    func createTag(_ name: String, at c: CommitInfo) async { await mutate { try await $0.createTag(name, at: c.id) } }
+    func reset(to c: CommitInfo, mode: String) async { await mutate { try await $0.reset(to: c.id, mode: mode) } }
+    func createTag(_ name: String, message: String?, at c: CommitInfo) async {
+        await mutate { try await $0.createTag(name, at: c.id, message: message) }
+    }
+    func deleteTag(_ t: TagInfo) async { await mutate { try await $0.deleteTag(t.name) } }
+
+    func deleteRemoteBranch(_ b: BranchInfo) async {
+        let parts = b.name.split(separator: "/", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return }
+        await mutate { try await $0.deleteRemoteBranch(remote: parts[0], branch: parts[1]); try await $0.fetch(parts[0]) }
+    }
+    func pushTag(_ t: TagInfo) async {
+        guard let remote = remotes.first?.name else { errorMessage = "No remote configured."; return }
+        await mutate { try await $0.pushTag(remote: remote, tag: t.name) }
+    }
+    func deleteRemoteTag(_ t: TagInfo) async {
+        guard let remote = remotes.first?.name else { errorMessage = "No remote configured."; return }
+        await mutate { try await $0.deleteRemoteTag(remote: remote, tag: t.name) }
+    }
+
+    // MARK: Merge state
+
+    func abortOperation() async {
+        if state == "rebase" { await mutate { try await $0.rebaseAbort() } }
+        else { await mutate { try await $0.abortMerge() } }
+        commitMessage = ""
+    }
+    func continueRebase() async { await mutate { try await $0.rebaseContinue() } }
+    func resolve(_ file: ConflictFile, with choice: ConflictChoice) async {
+        await mutate { try await $0.resolve(file.path, with: choice) }
+    }
+
+    // MARK: Stash
+
     func stashSave() async { await mutate { try await $0.stashSave() } }
     func stashPop(_ s: StashEntry) async { await mutate { try await $0.stashPop(s.index) } }
     func stashDrop(_ s: StashEntry) async { await mutate { try await $0.stashDrop(s.index) } }
+
+    // MARK: Remotes / sync
+
     func fetch() async { await mutate { try await $0.fetch() } }
+    func addRemote(_ name: String, url: String) async { await mutate { try await $0.addRemote(name, url: url) } }
+    func removeRemote(_ r: RemoteInfo) async { await mutate { try await $0.removeRemote(r.name) } }
+    func setRemoteURL(_ r: RemoteInfo, url: String) async { await mutate { try await $0.setRemoteURL(r.name, url: url) } }
+    func updateSubmodules() async { await mutate { try await $0.updateSubmodules() } }
+
+    private func upstreamRemote(of branch: String) async throws -> String {
+        guard let client else { return "origin" }
+        let up = try await client.branches().first { $0.name == branch && $0.kind == .local }?.upstream
+        return up?.split(separator: "/").first.map(String.init) ?? remotes.first?.name ?? "origin"
+    }
 
     func pull() async {
         guard let branch = info?.headBranch else { return }
-        await mutate { c in
-            let remote = try await c.branches().first { $0.name == branch }?.upstream?.split(separator: "/").first.map(String.init) ?? "origin"
-            try await c.pull(remote: remote, branch: branch)
-        }
+        await mutate { c in try await c.pull(remote: try await self.upstreamRemote(of: branch), branch: branch) }
     }
 
     func push(force: Bool = false) async {
         guard let branch = info?.headBranch else { return }
-        await mutate { c in
-            let remote = try await c.branches().first { $0.name == branch }?.upstream?.split(separator: "/").first.map(String.init) ?? "origin"
-            try await c.push(remote: remote, branch: branch, force: force)
-        }
+        await mutate { c in try await c.push(remote: try await self.upstreamRemote(of: branch), branch: branch, force: force) }
+    }
+
+    // MARK: Config
+
+    func config(_ scope: ConfigScope) async -> [ConfigEntry] {
+        // Global config doesn't need a repo; fall back to the home directory when none is open.
+        let c = client ?? GitClient(path: NSHomeDirectory())
+        return (try? await c.config(scope)) ?? []
+    }
+    func setConfig(_ scope: ConfigScope, key: String, value: String) async {
+        let c = client ?? GitClient(path: NSHomeDirectory())
+        await run { try await c.setConfig(scope, key: key, value: value) }
+    }
+    func unsetConfig(_ scope: ConfigScope, key: String) async {
+        let c = client ?? GitClient(path: NSHomeDirectory())
+        await run { try await c.unsetConfig(scope, key: key) }
     }
 
     // MARK: Plumbing
@@ -167,6 +353,8 @@ final class RepoStore {
             _ = try await op(client)
             try await self.reload()
         }
+        if errorMessage != nil { try? await reload() }   // conflicts leave the repo mid-operation; show that state
+        if !conflicts.isEmpty && sheet == nil && errorMessage != nil { tab = .changes }
     }
 
     private func run(showBusy: Bool = true, _ body: () async throws -> Void) async {

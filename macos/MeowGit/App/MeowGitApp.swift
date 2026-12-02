@@ -15,6 +15,8 @@ struct MeowGitApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Repository…") { store.showOpenPanel = true }
                     .keyboardShortcut("o")
+                Button("Clone Repository…") { store.sheet = .clone }
+                    .keyboardShortcut("o", modifiers: [.command, .shift])
                 Menu("Open Recent") {
                     ForEach(store.recents, id: \.self) { path in
                         Button(path) { Task { await store.open(path: path) } }
@@ -31,6 +33,6 @@ struct MeowGitApp: App {
             }
         }
 
-        Settings { AccountsSettingsView() }
+        Settings { SettingsView() }
     }
 }

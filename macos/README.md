@@ -17,17 +17,20 @@ swift test --package-path Packages/MeowGitCore
 
 | Area | Status |
 | --- | --- |
-| Open repo, recents | ✅ |
-| Commit history + lane graph, commit diff | ✅ |
-| Branches (create, checkout, delete, rename, merge) | ✅ |
-| Stage / unstage / discard, commit, amend | ✅ (amend: core only) |
-| Stash, tags | ✅ |
-| Fetch / pull / push, clone | ✅ HTTPS token + SSH; clone/init core only, no UI |
-| Cherry-pick, revert, reset, abort merge | ✅ (reset/abort: core only) |
-| Token storage (Keychain) | ✅ |
-| Merge conflict editor | ⬜ conflicts are detected and reported, no resolver UI |
-| Rebase, blame, submodules, LFS | ⬜ |
-| Create repo on GitHub/GitLab, PRs, CI status | ⬜ |
-| SSH key generation | ⬜ |
+| Open / clone / init repo, recents, `--open <path>` | ✅ |
+| Commit history + continuous lane graph, ref chips, search, commit diff | ✅ |
+| Branches: create, checkout (incl. remote → tracking), rename, delete, merge, rebase | ✅ |
+| Stage / unstage / discard, commit, amend | ✅ |
+| Merge, rebase, cherry-pick, revert, reset (soft/mixed/hard), abort | ✅ |
+| Merge conflict resolver (ours / theirs / both / hand-edited result) | ✅ |
+| Stash (save, pop, drop), tags (create, delete, push, delete on remote) | ✅ |
+| Fetch / pull / push / force push, delete remote branch | ✅ HTTPS token + SSH |
+| Remotes editor, Git config editor (global + local), submodules (list, update) | ✅ |
+| Files browser at HEAD + blame | ✅ |
+| SSH keys: generate ed25519, copy public key, add to agent | ✅ |
+| Keychain token storage per host | ✅ |
+| Auto-refresh on file changes (FSEvents) | ✅ |
+| Create repo on GitHub/GitLab/…, PRs, CI status | ⬜ |
+| Git Flow panel, LFS, interactive rebase | ⬜ |
 
-Notes: force push uses `+refspec` (no `--force-with-lease`); `pull` is fetch + merge (no rebase option).
+Notes: force push uses `+refspec` (no `--force-with-lease`); `pull` is fetch + merge (no rebase option). libgit2 attributes lines you merged by hand to the merge commit in blame, unlike `git blame`.

@@ -28,6 +28,11 @@ enum Git2 {
         return try body(repo!)
     }
 
+    static func withoutRepo<T>(_ body: (Repo?) throws -> T) throws -> T {
+        _ = initialised
+        return try body(nil)
+    }
+
     static func oidString(_ oid: UnsafePointer<git_oid>) -> String {
         var buf = [CChar](repeating: 0, count: 41)
         git_oid_tostr(&buf, 41, oid)
@@ -416,10 +421,27 @@ enum Git2 {
             if amend {
                 try check(git_commit_amend(&oid, parent, "HEAD", nil, sig, nil, text, tree), "commit")
             } else {
+                // Finishing a merge: MERGE_HEAD entries become extra parents.
                 var parents: [OpaquePointer?] = [parent]
-                try check(git_commit_create(&oid, repo, "HEAD", sig, sig, nil, text, tree, 1, &parents), "commit")
+                var extra: [OpaquePointer?] = []
+                if git_repository_state(repo) == 1 {
+                    final class Box { var ids: [git_oid] = [] }
+                    let box = Box()
+                    _ = git_repository_mergehead_foreach(repo, { oid, payload in
+                        Unmanaged<Box>.fromOpaque(payload!).takeUnretainedValue().ids.append(oid!.pointee)
+                        return 0
+                    }, Unmanaged.passUnretained(box).toOpaque())
+                    for var id in box.ids {
+                        var c: OpaquePointer?
+                        if git_commit_lookup(&c, repo, &id) == 0 { extra.append(c) }
+                    }
+                }
+                defer { extra.forEach { git_commit_free($0) } }
+                parents += extra
+                try check(git_commit_create(&oid, repo, "HEAD", sig, sig, nil, text, tree, parents.count, &parents), "commit")
             }
         }
+        if git_repository_state(repo) != 0 { git_repository_state_cleanup(repo) }
         return oidString(&oid)
     }
 
@@ -792,5 +814,308 @@ enum Git2 {
 
     static func stashDrop(_ repo: Repo, _ index: Int) throws {
         try check(git_stash_drop(repo, index), "stash drop")
+    }
+
+    // MARK: Config
+
+    private static func openConfig(_ repo: Repo?, _ scope: ConfigScope) throws -> OpaquePointer {
+        var cfg: OpaquePointer?
+        switch scope {
+        case .local:
+            guard let repo else { throw GitError(args: ["config"], exitCode: 1, stderr: "No repository") }
+            var full: OpaquePointer?
+            try check(git_repository_config(&full, repo), "config")
+            defer { git_config_free(full) }
+            try check(git_config_open_level(&cfg, full, GIT_CONFIG_LEVEL_LOCAL), "config")
+        case .global:
+            var def: OpaquePointer?
+            try check(git_config_open_default(&def), "config")
+            defer { git_config_free(def) }
+            let rc = git_config_open_level(&cfg, def, GIT_CONFIG_LEVEL_GLOBAL)
+            if rc == Int32(GIT_ENOTFOUND.rawValue) {   // no ~/.gitconfig yet
+                let home = FileManager.default.homeDirectoryForCurrentUser.path + "/.gitconfig"
+                try check(git_config_add_file_ondisk(def, home, GIT_CONFIG_LEVEL_GLOBAL, nil, 1), "config")
+                try check(git_config_open_level(&cfg, def, GIT_CONFIG_LEVEL_GLOBAL), "config")
+            } else { try check(rc, "config") }
+        }
+        return cfg!
+    }
+
+    static func configList(_ repo: Repo?, _ scope: ConfigScope) throws -> [ConfigEntry] {
+        let cfg = try openConfig(repo, scope)
+        defer { git_config_free(cfg) }
+        var it: UnsafeMutablePointer<git_config_iterator>?
+        try check(git_config_iterator_new(&it, cfg), "config")
+        defer { git_config_iterator_free(it) }
+        var out: [ConfigEntry] = []
+        var entry: UnsafeMutablePointer<git_config_entry>?
+        while git_config_next(&entry, it) == 0 {
+            if let e = entry?.pointee { out.append(ConfigEntry(key: str(e.name), value: str(e.value))) }
+        }
+        return out
+    }
+
+    static func configSet(_ repo: Repo?, _ scope: ConfigScope, key: String, value: String) throws {
+        let cfg = try openConfig(repo, scope)
+        defer { git_config_free(cfg) }
+        try check(git_config_set_string(cfg, key, value), "config")
+    }
+
+    static func configUnset(_ repo: Repo?, _ scope: ConfigScope, key: String) throws {
+        let cfg = try openConfig(repo, scope)
+        defer { git_config_free(cfg) }
+        let rc = git_config_delete_entry(cfg, key)
+        if rc != Int32(GIT_ENOTFOUND.rawValue) { try check(rc, "config") }
+    }
+
+    // MARK: Conflicts
+
+    private static func blobText(_ repo: Repo, _ entry: UnsafePointer<git_index_entry>?) -> String? {
+        guard let entry else { return nil }
+        var blob: OpaquePointer?
+        var id = entry.pointee.id
+        guard git_blob_lookup(&blob, repo, &id) == 0 else { return nil }
+        defer { git_blob_free(blob) }
+        let size = Int(git_blob_rawsize(blob))
+        guard let raw = git_blob_rawcontent(blob) else { return "" }
+        return String(decoding: UnsafeRawBufferPointer(start: raw, count: size), as: UTF8.self)
+    }
+
+    static func conflicts(_ repo: Repo) throws -> [ConflictFile] {
+        try withIndexNoWrite(repo) { index in
+            var it: OpaquePointer?
+            try check(git_index_conflict_iterator_new(&it, index), "conflicts")
+            defer { git_index_conflict_iterator_free(it) }
+            var out: [ConflictFile] = []
+            var a: UnsafePointer<git_index_entry>?, o: UnsafePointer<git_index_entry>?, t: UnsafePointer<git_index_entry>?
+            while git_index_conflict_next(&a, &o, &t, it) == 0 {
+                let path = str((o ?? t ?? a)?.pointee.path)
+                out.append(ConflictFile(path: path, ancestor: blobText(repo, a),
+                                        ours: blobText(repo, o), theirs: blobText(repo, t)))
+            }
+            return out
+        }
+    }
+
+    /// Writes the chosen content into the work tree and stages it, which clears the conflict entries.
+    static func resolve(_ repo: Repo, file: String, choice: ConflictChoice) throws {
+        let all = try conflicts(repo)
+        guard let c = all.first(where: { $0.path == file }) else { return }
+        let text: String?
+        switch choice {
+        case .ours: text = c.ours
+        case .theirs: text = c.theirs
+        case .both: text = (c.ours ?? "") + (c.theirs ?? "")
+        case .custom(let t): text = t
+        }
+        let workdir = git_repository_workdir(repo).map { String(cString: $0) } ?? ""
+        let full = workdir + file
+        if let text {
+            try text.write(toFile: full, atomically: true, encoding: .utf8)
+            try stage(repo, file: file)
+        } else {
+            try? FileManager.default.removeItem(atPath: full)   // deleted on the chosen side
+            try withIndex(repo) { index in try check(git_index_remove_bypath(index, file), "resolve") }
+        }
+    }
+
+    // MARK: Tree / blob / blame
+
+    static func tree(_ repo: Repo, ref: String) throws -> [TreeEntry] {
+        let commit = try peelCommit(repo, ref)
+        defer { git_commit_free(commit) }
+        var tree: OpaquePointer?
+        try check(git_commit_tree(&tree, commit), "tree")
+        defer { git_tree_free(tree) }
+
+        final class Box { var entries: [TreeEntry] = [] }
+        let box = Box()
+        try check(git_tree_walk(tree, GIT_TREEWALK_PRE, { root, entry, payload in
+            let box = Unmanaged<Box>.fromOpaque(payload!).takeUnretainedValue()
+            let name = String(cString: git_tree_entry_name(entry))
+            let dir = root.map { String(cString: $0) } ?? ""
+            let kind = git_tree_entry_type(entry)
+            if kind == GIT_OBJECT_TREE || kind == GIT_OBJECT_BLOB {
+                box.entries.append(TreeEntry(path: dir + name, isDirectory: kind == GIT_OBJECT_TREE))
+            }
+            return 0
+        }, Unmanaged.passUnretained(box).toOpaque()), "tree")
+        return box.entries
+    }
+
+    static func blob(_ repo: Repo, ref: String, path: String) throws -> BlobContent {
+        let commit = try peelCommit(repo, ref)
+        defer { git_commit_free(commit) }
+        var tree: OpaquePointer?
+        try check(git_commit_tree(&tree, commit), "blob")
+        defer { git_tree_free(tree) }
+        var entry: OpaquePointer?
+        try check(git_tree_entry_bypath(&entry, tree, path), "blob")
+        defer { git_tree_entry_free(entry) }
+        var blob: OpaquePointer?
+        try check(git_blob_lookup(&blob, repo, git_tree_entry_id(entry)), "blob")
+        defer { git_blob_free(blob) }
+        let size = Int(git_blob_rawsize(blob))
+        if git_blob_is_binary(blob) == 1 { return .binary(size: size) }
+        guard let raw = git_blob_rawcontent(blob) else { return .text("") }
+        return .text(String(decoding: UnsafeRawBufferPointer(start: raw, count: size), as: UTF8.self))
+    }
+
+    static func blame(_ repo: Repo, path: String) throws -> [BlameLine] {
+        guard case .text(let text) = try blob(repo, ref: "HEAD", path: path) else { return [] }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+            .dropLast(text.hasSuffix("\n") ? 1 : 0).map(String.init)
+
+        var b: OpaquePointer?
+        try check(git_blame_file(&b, repo, path, nil), "blame")
+        defer { git_blame_free(b) }
+
+        var summaries: [String: String] = [:]
+        var out: [BlameLine] = []
+        for i in 0..<git_blame_get_hunk_count(b) {
+            guard let h = git_blame_get_hunk_byindex(b, i)?.pointee else { continue }
+            var oid = h.final_commit_id
+            let id = oidString(&oid)
+            if summaries[id] == nil {
+                var c: OpaquePointer?
+                if git_commit_lookup(&c, repo, &oid) == 0 { summaries[id] = str(git_commit_summary(c)); git_commit_free(c) }
+            }
+            let sig = h.final_signature?.pointee
+            for n in 0..<h.lines_in_hunk {
+                let lineNo = h.final_start_line_number + n
+                out.append(BlameLine(
+                    lineNo: lineNo, commitId: id, author: str(sig?.name),
+                    time: Date(timeIntervalSince1970: TimeInterval(sig?.when.time ?? 0)),
+                    summary: summaries[id] ?? "",
+                    content: lineNo >= 1 && lineNo <= lines.count ? lines[lineNo - 1] : ""))
+            }
+        }
+        return out.sorted { $0.lineNo < $1.lineNo }
+    }
+
+    // MARK: Submodules
+
+    static func submodules(_ repo: Repo) throws -> [SubmoduleInfo] {
+        final class Box { var out: [SubmoduleInfo] = []; var repo: Repo? }
+        let box = Box(); box.repo = repo
+        try check(git_submodule_foreach(repo, { sm, name, payload in
+            let box = Unmanaged<Box>.fromOpaque(payload!).takeUnretainedValue()
+            let head = git_submodule_head_id(sm).map { Git2.oidString($0) }
+            box.out.append(SubmoduleInfo(name: String(cString: name!), path: String(cString: git_submodule_path(sm)),
+                                         url: git_submodule_url(sm).map { String(cString: $0) }, headId: head))
+            return 0
+        }, Unmanaged.passUnretained(box).toOpaque()), "submodule")
+        return box.out
+    }
+
+    static func updateSubmodules(_ repo: Repo) throws {
+        final class Box { var failure: Int32 = 0 }
+        let box = Box()
+        try check(git_submodule_foreach(repo, { sm, _, payload in
+            let box = Unmanaged<Box>.fromOpaque(payload!).takeUnretainedValue()
+            let rc = git_submodule_update(sm, 1, nil)
+            if rc < 0 { box.failure = rc }
+            return 0
+        }, Unmanaged.passUnretained(box).toOpaque()), "submodule")
+        if box.failure < 0 { throw lastError(box.failure, "submodule update") }
+    }
+
+    // MARK: Rebase
+
+    static func rebase(_ repo: Repo, onto upstream: String) throws {
+        let up = try annotated(repo, upstream)
+        defer { git_annotated_commit_free(up) }
+        var opts = git_rebase_options()
+        try check(git_rebase_options_init(&opts, UInt32(GIT_REBASE_OPTIONS_VERSION)), "rebase")
+        var rb: OpaquePointer?
+        try check(git_rebase_init(&rb, repo, nil, up, nil, &opts), "rebase")
+        defer { git_rebase_free(rb) }
+        try runRebase(repo, rb!)
+    }
+
+    static func rebaseContinue(_ repo: Repo) throws {
+        var rb: OpaquePointer?
+        try check(git_rebase_open(&rb, repo, nil), "rebase")
+        defer { git_rebase_free(rb) }
+        if try withIndexNoWrite(repo, { git_index_has_conflicts($0) == 1 }) { throw conflictError("rebase") }
+        var committer: UnsafeMutablePointer<git_signature>?
+        try check(git_signature_default(&committer, repo), "rebase")
+        defer { git_signature_free(committer) }
+        var oid = git_oid()
+        let rc = git_rebase_commit(&oid, rb, nil, committer, nil, nil)
+        if rc != Int32(GIT_EAPPLIED.rawValue) { try check(rc, "rebase") }   // already applied: skip
+        try runRebase(repo, rb!)
+    }
+
+    static func rebaseAbort(_ repo: Repo) throws {
+        var rb: OpaquePointer?
+        try check(git_rebase_open(&rb, repo, nil), "rebase")
+        defer { git_rebase_free(rb) }
+        try check(git_rebase_abort(rb), "rebase --abort")
+    }
+
+    private static func runRebase(_ repo: Repo, _ rb: OpaquePointer) throws {
+        var committer: UnsafeMutablePointer<git_signature>?
+        try check(git_signature_default(&committer, repo), "rebase")
+        defer { git_signature_free(committer) }
+        while true {
+            var op: UnsafeMutablePointer<git_rebase_operation>?
+            let rc = git_rebase_next(&op, rb)
+            if rc == Int32(GIT_ITEROVER.rawValue) { break }
+            try check(rc, "rebase")
+            if try withIndexNoWrite(repo, { git_index_has_conflicts($0) == 1 }) { throw conflictError("rebase") }
+            var oid = git_oid()
+            let c = git_rebase_commit(&oid, rb, nil, committer, nil, nil)
+            if c != Int32(GIT_EAPPLIED.rawValue) { try check(c, "rebase") }
+        }
+        try check(git_rebase_finish(rb, committer), "rebase")
+    }
+
+    // MARK: Misc ref operations
+
+    static func checkoutDetached(_ repo: Repo, _ spec: String) throws {
+        let commit = try peelCommit(repo, spec)
+        defer { git_commit_free(commit) }
+        var opts = git_checkout_options()
+        try check(git_checkout_options_init(&opts, UInt32(GIT_CHECKOUT_OPTIONS_VERSION)), "checkout")
+        opts.checkout_strategy = GIT_CHECKOUT_SAFE.rawValue
+        try check(git_checkout_tree(repo, commit, &opts), "checkout")
+        try check(git_repository_set_head_detached(repo, git_commit_id(commit)), "checkout")
+    }
+
+    /// `git checkout -b <name> --track <remote/branch>`
+    static func trackRemoteBranch(_ repo: Repo, remoteBranch: String, localName: String) throws {
+        try createBranch(repo, localName, from: remoteBranch)
+        var ref: OpaquePointer?
+        try check(git_branch_lookup(&ref, repo, localName, GIT_BRANCH_LOCAL), "branch")
+        defer { git_reference_free(ref) }
+        try check(git_branch_set_upstream(ref, remoteBranch), "branch")
+        try checkout(repo, branch: localName)
+    }
+
+    static func setRemoteURL(_ repo: Repo, _ name: String, url: String) throws {
+        try check(git_remote_set_url(repo, name, url), "remote")
+    }
+
+    static func pushRefspecs(_ repo: Repo, remote name: String, specs: [String],
+                             credentials: @escaping CredentialProvider) throws {
+        var remote: OpaquePointer?
+        try check(git_remote_lookup(&remote, repo, name), "push")
+        defer { git_remote_free(remote) }
+        try withCallbacks(credentials) { cb in
+            var opts = git_push_options()
+            try check(git_push_options_init(&opts, UInt32(GIT_PUSH_OPTIONS_VERSION)), "push")
+            opts.callbacks = cb
+            try withPathspec(specs) { refspecs in try check(git_remote_push(remote, &refspecs, &opts), "push") }
+        }
+    }
+
+    /// Pre-filled message for an in-progress merge / cherry-pick / revert, if libgit2 wrote one.
+    static func pendingMessage(_ repo: Repo) -> String? {
+        var buf = git_buf()
+        defer { git_buf_dispose(&buf) }
+        guard git_repository_message(&buf, repo) == 0, let p = buf.ptr else { return nil }
+        let text = String(cString: p).trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 }

@@ -141,4 +141,67 @@ public struct GitClient: Sendable {
     public func reset(to ref: String, mode: String = "mixed") async throws {
         try await read { try Git2.reset($0, to: ref, mode: mode) }
     }
+
+    // MARK: Config
+
+    /// Global config needs no repository, so it works even when `path` isn't one.
+    private func config<T: Sendable>(_ scope: ConfigScope, _ body: @escaping @Sendable (Git2.Repo?) throws -> T) async throws -> T {
+        if scope == .global { return try await Task.detached { try Git2.withoutRepo(body) }.value }
+        return try await read { try body($0) }
+    }
+
+    public func config(_ scope: ConfigScope) async throws -> [ConfigEntry] {
+        try await config(scope) { try Git2.configList($0, scope) }
+    }
+    public func setConfig(_ scope: ConfigScope, key: String, value: String) async throws {
+        try await config(scope) { try Git2.configSet($0, scope, key: key, value: value) }
+    }
+    public func unsetConfig(_ scope: ConfigScope, key: String) async throws {
+        try await config(scope) { try Git2.configUnset($0, scope, key: key) }
+    }
+
+    // MARK: Conflicts
+
+    public func conflicts() async throws -> [ConflictFile] { try await read { try Git2.conflicts($0) } }
+    public func resolve(_ file: String, with choice: ConflictChoice) async throws {
+        try await read { try Git2.resolve($0, file: file, choice: choice) }
+    }
+
+    // MARK: Files / blame / submodules
+
+    public func tree(ref: String = "HEAD") async throws -> [TreeEntry] { try await read { try Git2.tree($0, ref: ref) } }
+    public func blob(ref: String = "HEAD", path: String) async throws -> BlobContent {
+        try await read { try Git2.blob($0, ref: ref, path: path) }
+    }
+    public func blame(path: String) async throws -> [BlameLine] { try await read { try Git2.blame($0, path: path) } }
+    public func submodules() async throws -> [SubmoduleInfo] { try await read { try Git2.submodules($0) } }
+    public func updateSubmodules() async throws { try await read { try Git2.updateSubmodules($0) } }
+
+    // MARK: Rebase / refs
+
+    public func rebase(onto upstream: String) async throws { try await read { try Git2.rebase($0, onto: upstream) } }
+    public func rebaseContinue() async throws { try await read { try Git2.rebaseContinue($0) } }
+    public func rebaseAbort() async throws { try await read { try Git2.rebaseAbort($0) } }
+    public func checkoutDetached(_ spec: String) async throws { try await read { try Git2.checkoutDetached($0, spec) } }
+    public func trackRemoteBranch(_ remoteBranch: String, as local: String) async throws {
+        try await read { try Git2.trackRemoteBranch($0, remoteBranch: remoteBranch, localName: local) }
+    }
+    public func setRemoteURL(_ name: String, url: String) async throws { try await read { try Git2.setRemoteURL($0, name, url: url) } }
+
+    // MARK: Remote refs
+
+    public func pushTag(remote: String, tag: String) async throws {
+        let creds = credentials
+        try await read { try Git2.pushRefspecs($0, remote: remote, specs: ["refs/tags/\(tag):refs/tags/\(tag)"], credentials: creds) }
+    }
+    public func deleteRemoteTag(remote: String, tag: String) async throws {
+        let creds = credentials
+        try await read { try Git2.pushRefspecs($0, remote: remote, specs: [":refs/tags/\(tag)"], credentials: creds) }
+    }
+    public func deleteRemoteBranch(remote: String, branch: String) async throws {
+        let creds = credentials
+        try await read { try Git2.pushRefspecs($0, remote: remote, specs: [":refs/heads/\(branch)"], credentials: creds) }
+    }
+
+    public func pendingMessage() async throws -> String? { try await read { Git2.pendingMessage($0) } }
 }

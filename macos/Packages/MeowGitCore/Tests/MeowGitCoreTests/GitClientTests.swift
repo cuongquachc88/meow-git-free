@@ -330,6 +330,127 @@ final class SyncTests: XCTestCase {
     }
 }
 
+final class FeatureTests: XCTestCase {
+    private func tmp(_ n: String) -> String {
+        FileManager.default.temporaryDirectory.appendingPathComponent("meowgit-\(n)-\(UUID().uuidString)").path
+    }
+    private func makeRepo() async throws -> GitClient {
+        let r = try await GitClient.initRepo(path: tmp("f"))
+        _ = try GitProcess.run(["checkout", "-q", "-b", "main"], in: r.path)
+        try await r.setConfig(.local, key: "user.name", value: "T")
+        try await r.setConfig(.local, key: "user.email", value: "t@e.com")
+        return r
+    }
+    private func write(_ c: GitClient, _ f: String, _ t: String) throws {
+        let full = c.path + "/" + f
+        try FileManager.default.createDirectory(atPath: (full as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try t.write(toFile: full, atomically: true, encoding: .utf8)
+    }
+    private func commitAll(_ c: GitClient, _ m: String) async throws {
+        try await c.stageAll(); try await c.commit(message: m)
+    }
+
+    func testGlobalConfigReadableWithoutRepo() async throws {
+        let notARepo = GitClient(path: NSTemporaryDirectory())
+        _ = try await notARepo.config(.global)   // must not throw "not a repository"
+    }
+
+    func testConfigRoundTrip() async throws {
+        let r = try await makeRepo()
+        try await r.setConfig(.local, key: "core.editor", value: "vim")
+        var e = try await r.config(.local)
+        XCTAssertEqual(e.first { $0.key == "core.editor" }?.value, "vim")
+        try await r.unsetConfig(.local, key: "core.editor")
+        e = try await r.config(.local)
+        XCTAssertNil(e.first { $0.key == "core.editor" })
+    }
+
+    func testConflictResolveAndTreeBlobBlame() async throws {
+        let r = try await makeRepo()
+        try write(r, "dir/f.txt", "base\n")
+        try await commitAll(r, "base")
+        try await r.createBranch("other"); try await r.checkout("other")
+        try write(r, "dir/f.txt", "theirs\n"); try await commitAll(r, "theirs")
+        try await r.checkout("main")
+        try write(r, "dir/f.txt", "ours\n"); try await commitAll(r, "ours")
+        do { try await r.merge("other"); XCTFail() } catch {}
+
+        let c = try await r.conflicts()
+        XCTAssertEqual(c.count, 1)
+        XCTAssertEqual(c[0].path, "dir/f.txt")
+        XCTAssertEqual(c[0].ours, "ours\n"); XCTAssertEqual(c[0].theirs, "theirs\n"); XCTAssertEqual(c[0].ancestor, "base\n")
+        try await r.resolve("dir/f.txt", with: .both)
+        let left = try await r.conflicts()
+        XCTAssertTrue(left.isEmpty)
+        let pending = try await r.pendingMessage()
+        XCTAssertTrue(pending?.hasPrefix("Merge") ?? false)
+        try await r.commit(message: "merged")
+        let merged = try await r.log()[0]
+        XCTAssertEqual(merged.parentIds.count, 2)
+        let st = try await r.info()
+        XCTAssertEqual(st.state, "clean")
+        let paths = try await r.tree().map(\.path)
+        XCTAssertEqual(paths, ["dir", "dir/f.txt"])
+        let blob = try await r.blob(path: "dir/f.txt")
+        XCTAssertEqual(blob, .text("ours\ntheirs\n"))
+        let blame = try await r.blame(path: "dir/f.txt")
+        XCTAssertEqual(blame.map(\.content), ["ours", "theirs"])
+        XCTAssertEqual(blame.first?.summary, "ours")   // libgit2 attributes lines merged in by hand to the merge commit
+    }
+
+    func testRebaseAndDetachedAndRemoteRefs() async throws {
+        let r = try await makeRepo()
+        try write(r, "a.txt", "a\n"); try await commitAll(r, "base")
+        try await r.createBranch("topic"); try await r.checkout("topic")
+        try write(r, "t.txt", "t\n"); try await commitAll(r, "topic work")
+        try await r.checkout("main")
+        try write(r, "m.txt", "m\n"); try await commitAll(r, "main work")
+        try await r.checkout("topic")
+        try await r.rebase(onto: "main")
+        let log = try await r.log().map(\.summary)
+        XCTAssertEqual(log, ["topic work", "main work", "base"])
+        let info = try await r.info()
+        XCTAssertEqual(info.state, "clean")
+        XCTAssertEqual(info.headBranch, "topic")
+
+        let head = try await r.log()[1].id
+        try await r.checkoutDetached(head)
+        let det = try await r.info()
+        XCTAssertNil(det.headBranch)
+
+        // delete refs on a local bare "remote"
+        try await r.checkout("main")
+        let bare = tmp("bare")
+        _ = try await GitClient.initRepo(path: bare, bare: true)
+        try await r.addRemote("origin", url: bare)
+        try await r.push(remote: "origin", branch: "main")
+        try await r.push(remote: "origin", branch: "topic")
+        try await r.createTag("v1")
+        try await r.pushTag(remote: "origin", tag: "v1")
+        let remoteRefs = try GitProcess.run(["for-each-ref", "--format=%(refname)"], in: bare)
+        XCTAssertTrue(remoteRefs.contains("refs/tags/v1") && remoteRefs.contains("refs/heads/topic"))
+        try await r.deleteRemoteTag(remote: "origin", tag: "v1")
+        try await r.deleteRemoteBranch(remote: "origin", branch: "topic")
+        let after = try GitProcess.run(["for-each-ref", "--format=%(refname)"], in: bare)
+        XCTAssertFalse(after.contains("refs/tags/v1") || after.contains("refs/heads/topic"))
+
+        try await r.fetch()
+        try await r.trackRemoteBranch("origin/main", as: "main-copy")
+        let b = try await r.branches().first { $0.name == "main-copy" }
+        XCTAssertEqual(b?.upstream, "origin/main")
+    }
+
+    func testSSHKeygen() throws {
+        let path = tmp("key")
+        let pub = try SSHKeys.generate(path: path, comment: "test@meow")
+        XCTAssertTrue(pub.hasPrefix("ssh-ed25519 "))
+        XCTAssertThrowsError(try SSHKeys.generate(path: path, comment: "again"))
+        XCTAssertEqual(SSHKeys.existingKeys(in: (path as NSString).deletingLastPathComponent).contains(path), true)
+        try? FileManager.default.removeItem(atPath: path)
+        try? FileManager.default.removeItem(atPath: path + ".pub")
+    }
+}
+
 final class GraphTests: XCTestCase {
     func testGraphLanes() {
         func c(_ id: String, _ parents: [String]) -> CommitInfo {
@@ -340,6 +461,10 @@ final class GraphTests: XCTestCase {
         let rows = GraphLayout.build([c("M", ["A", "B"]), c("A", ["R"]), c("B", ["R"]), c("R", [])])
         XCTAssertEqual(rows.map(\.lane), [0, 0, 1, 0])
         XCTAssertEqual(GraphLayout.laneCount(rows), 2)
+        XCTAssertEqual(rows[1].passLanes, [1])        // lane 1 (B) runs straight through A's row
+        XCTAssertEqual(rows[2].parentLanes.map(\.lane), [0])   // B's line bends back into lane 0 toward R
+        XCTAssertTrue(rows[3].mergingLanes.isEmpty)
+        XCTAssertFalse(rows[0].hasIncoming)
     }
 
     func testBinaryFileDiff() async throws {
