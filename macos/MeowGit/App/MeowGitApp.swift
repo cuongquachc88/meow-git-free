@@ -17,6 +17,8 @@ struct MeowGitApp: App {
                     .keyboardShortcut("o")
                 Button("Clone Repository…") { store.sheet = .clone }
                     .keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("Quick Switch Repository…") { store.sheet = .switcher }
+                    .keyboardShortcut("p")
                 Menu("Open Recent") {
                     ForEach(store.recents, id: \.self) { path in
                         Button(path) { Task { await store.open(path: path) } }
@@ -31,8 +33,12 @@ struct MeowGitApp: App {
                     .keyboardShortcut("f", modifiers: [.command, .shift])
                     .disabled(store.client == nil)
             }
+            CommandGroup(replacing: .help) {
+                Button("Keyboard Shortcuts") { store.sheet = .shortcuts }
+                    .keyboardShortcut("/")
+            }
         }
 
-        Settings { SettingsView() }
+        Settings { SettingsView().environment(store) }
     }
 }

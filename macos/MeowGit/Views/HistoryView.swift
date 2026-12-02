@@ -8,11 +8,13 @@ struct HistoryView: View {
     @State private var branchTarget: CommitInfo?
     @State private var branchName = ""
     @State private var hardReset: CommitInfo?
+    @State private var diffExpanded = false
 
     var body: some View {
         @Bindable var store = store
         let laneCount = GraphLayout.laneCount(store.graph)
         HSplitView {
+            if !diffExpanded {
             VStack(spacing: 0) {
                 TextField("Search commits (message, author, sha)", text: $store.historyFilter)
                     .textFieldStyle(.roundedBorder).padding(8)
@@ -24,22 +26,25 @@ struct HistoryView: View {
                         .tag(row.id)
                         .listRowInsets(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
                         .listRowSeparator(.hidden)
-                        .contextMenu { menu(for: row.commit) }
+                        .contextMenu { menu(for: row.commit, tags: (store.refsByCommit[row.commit.id] ?? []).filter { $0.kind == .tag }) }
                 }
                 .listStyle(.plain)
             }
-            .frame(minWidth: 420, idealWidth: 560, maxHeight: .infinity)
+            .frame(minWidth: 320, idealWidth: 560, maxHeight: .infinity)
+            }
 
+            if store.showDetailPane {
             VStack(alignment: .leading, spacing: 0) {
                 if let c = store.selectedCommit {
-                    CommitHeader(commit: c)
+                    CommitHeader(commit: c, expanded: $diffExpanded)
                     Divider()
                     DiffListView(diffs: store.diffs)
                 } else {
                     ContentUnavailableView("Select a commit", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
                 }
             }
-            .frame(minWidth: 380, idealWidth: 520, maxHeight: .infinity)
+            .frame(minWidth: 280, idealWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .alert("Create tag", isPresented: Binding(get: { tagTarget != nil }, set: { if !$0 { tagTarget = nil } })) {
@@ -65,7 +70,24 @@ struct HistoryView: View {
         } message: { Text("Uncommitted changes will be lost.") }
     }
 
-    @ViewBuilder private func menu(for c: CommitInfo) -> some View {
+    private func pushTag(named name: String) {
+        if let tag = store.tags.first(where: { $0.name == name }) { Task { await store.pushTag(tag) } }
+    }
+
+    @ViewBuilder private func menu(for c: CommitInfo, tags: [RefLabel]) -> some View {
+        if tags.count == 1, let t = tags.first {
+            Button("Copy tag name: \(t.name)") { copyToPasteboard(t.name) }
+            Button("Push tag \(t.name) to origin") { pushTag(named: t.name) }
+        } else if tags.count > 1 {
+            Menu("Copy tag name") {
+                ForEach(tags, id: \.self) { t in Button(t.name) { copyToPasteboard(t.name) } }
+            }
+            Menu("Push tag to origin") {
+                ForEach(tags, id: \.self) { t in Button(t.name) { pushTag(named: t.name) } }
+                Divider()
+                Button("All \(tags.count) tags") { tags.forEach { pushTag(named: $0.name) } }
+            }
+        }
         Button("Copy SHA") {
             NSPasteboard.general.clearContents()
             NSPasteboard.general.setString(c.id, forType: .string)
@@ -87,7 +109,9 @@ struct HistoryView: View {
 
 private struct CommitHeader: View {
     let commit: CommitInfo
+    @Binding var expanded: Bool
     var body: some View {
+        HStack(alignment: .top) {
         VStack(alignment: .leading, spacing: 4) {
             Text(commit.summary).font(.headline).textSelection(.enabled)
             let body = commit.message.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().first
@@ -98,6 +122,15 @@ private struct CommitHeader: View {
             Text(commit.id).font(.caption.monospaced()).foregroundStyle(.tertiary).textSelection(.enabled)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+            Button {
+                expanded.toggle()
+            } label: {
+                Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+            }
+            .buttonStyle(.borderless)
+            .help(expanded ? "Show commit list" : "Expand diff")
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+        }
         .padding(10)
     }
 }
@@ -111,6 +144,7 @@ private enum GraphStyle {
 }
 
 private struct CommitRow: View {
+    @Environment(RepoStore.self) private var store
     let row: GraphRow
     let laneCount: Int
     let refs: [RefLabel]
@@ -118,7 +152,14 @@ private struct CommitRow: View {
     var body: some View {
         HStack(spacing: 8) {
             GraphCell(row: row, laneCount: laneCount)
-            ForEach(refs.prefix(3), id: \.self) { RefChip(label: $0) }
+            ForEach(refs.prefix(3), id: \.self) { ref in
+                RefChip(label: ref).contextMenu {
+                    Button("Copy \(ref.kind == .tag ? "tag" : "ref") name") { copyToPasteboard(ref.name) }
+                    if ref.kind == .tag, let tag = store.tags.first(where: { $0.name == ref.name }) {
+                        Button("Push tag to origin") { Task { await store.pushTag(tag) } }
+                    }
+                }
+            }
             if refs.count > 3 { Text("+\(refs.count - 3)").font(.caption2).foregroundStyle(.secondary) }
             Text(row.commit.summary).lineLimit(1)
             Spacer(minLength: 8)
@@ -177,4 +218,9 @@ struct RefChip: View {
         case .tag: .orange
         }
     }
+}
+
+func copyToPasteboard(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
 }

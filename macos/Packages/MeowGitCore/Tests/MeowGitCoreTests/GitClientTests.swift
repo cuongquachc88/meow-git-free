@@ -228,6 +228,18 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(log.map(\.summary), ["c2", "c1"])
     }
 
+    func testPushUpToCommit() async throws {
+        let (a, b) = try await fixture()
+        try write(a, "g.txt", "2\n"); try await a.stageAll(); try await a.commit(message: "c2")
+        let c2 = try await a.log().first!
+        try write(a, "g.txt", "3\n"); try await a.stageAll(); try await a.commit(message: "c3")
+        try await a.pushCommit(c2.id, remote: "origin", branch: "main")
+        try await b.fetch()
+        try await b.pull(remote: "origin", branch: "main")
+        let log = try await b.log()
+        XCTAssertEqual(log.map(\.summary), ["c2", "c1"])   // c3 stayed local
+    }
+
     /// Opt-in (needs network): `MEOW_NET=1 swift test --filter testHTTPSClonePublicRepo`
     func testHTTPSClonePublicRepo() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["MEOW_NET"] == "1")
@@ -477,5 +489,71 @@ final class GraphTests: XCTestCase {
         let d = try await repo.diffStaged()
         XCTAssertEqual(d.count, 1)
         XCTAssertTrue(d[0].isBinary)
+    }
+}
+
+final class AccountTests: XCTestCase {
+    func testAccountSelectionPerRepo() throws {
+        let d = UserDefaults(suiteName: "meow-test-\(UUID().uuidString)")!
+        let s = AccountStore(defaults: d, keychainPrefix: UUID().uuidString)
+        let a = try s.add(Account(provider: .github, host: "GitHub.com", username: "alice"), token: "ta")
+        let b = try s.add(Account(provider: .github, host: "github.com", username: "bob"), token: "tb")
+        XCTAssertEqual(s.accounts.count, 2)
+        XCTAssertEqual(s.credential(host: "github.com", repo: "/r1")?.token, "ta")   // first for host
+        s.select(accountId: b.id, forRepo: "/r1")
+        XCTAssertEqual(s.credential(host: "github.com", repo: "/r1")?.token, "tb")
+        XCTAssertEqual(s.credential(host: "github.com", repo: "/r2")?.token, "ta")
+        XCTAssertNil(s.credential(host: "gitlab.com", repo: "/r1").flatMap { $0.token == "ta" ? $0 : nil })
+        s.remove(b)
+        XCTAssertEqual(s.credential(host: "github.com", repo: "/r1")?.token, "ta")
+        XCTAssertFalse(s.hasToken(b)); XCTAssertTrue(s.hasToken(a))
+    }
+}
+
+final class HostAPITests: XCTestCase {
+    final class Mock: URLProtocol {
+        nonisolated(unsafe) static var handler: ((URLRequest) -> (Int, String))?
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            let (code, body) = Mock.handler!(request)
+            let resp = HTTPURLResponse(url: request.url!, statusCode: code, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8)); client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+    private func session() -> URLSession {
+        let c = URLSessionConfiguration.ephemeral; c.protocolClasses = [Mock.self]; return URLSession(configuration: c)
+    }
+
+    func testGitHubCreateAndVerify() async throws {
+        let api = HostAPI(account: Account(provider: .github, host: "github.com", username: "a"), token: "tok", session: session())
+        Mock.handler = { req in
+            XCTAssertEqual(req.value(forHTTPHeaderField: "Authorization"), "Bearer tok")
+            if req.url!.path == "/user" { return (200, #"{"login":"alice"}"#) }
+            XCTAssertEqual(req.url!.path, "/orgs/acme/repos")
+            return (201, #"{"clone_url":"https://github.com/acme/x.git","html_url":"https://github.com/acme/x"}"#)
+        }
+        let login = try await api.verify(); XCTAssertEqual(login, "alice")
+        let r = try await api.createRepository(name: "x", isPrivate: true, org: HostOrg(id: "acme", name: "acme"))
+        XCTAssertEqual(r.cloneURL, "https://github.com/acme/x.git")
+    }
+
+    func testGitLabOrgsAndErrors() async throws {
+        let api = HostAPI(account: Account(provider: .gitlab, host: "git.corp.io", username: "a"), token: "tok", session: session())
+        Mock.handler = { req in
+            XCTAssertEqual(req.url!.host, "git.corp.io"); XCTAssertEqual(req.value(forHTTPHeaderField: "PRIVATE-TOKEN"), "tok")
+            return req.url!.path.hasSuffix("/groups") ? (200, #"[{"id":7,"full_path":"team/sub"}]"#) : (401, #"{"message":"401 Unauthorized"}"#)
+        }
+        let orgs = try await api.organizations(); XCTAssertEqual(orgs, [HostOrg(id: "7", name: "team/sub")])
+        do { _ = try await api.verify(); XCTFail("expected error") } catch let e as HostAPIError { XCTAssertEqual(e.status, 401) }
+    }
+
+    func testRemoteURLParsing() {
+        XCTAssertEqual(RemoteURL.parse("git@github.com:o/r.git")?.path, "o/r")
+        XCTAssertEqual(RemoteURL.parse("https://GitLab.com/g/sub/r.git")?.host, "gitlab.com")
+        XCTAssertEqual(RemoteURL.parse("https://gitlab.com/g/sub/r.git")?.path, "g/sub/r")
+        XCTAssertNil(RemoteURL.parse("/local/path"))
     }
 }

@@ -11,53 +11,71 @@ struct SettingsView: View {
     }
 }
 
-/// One personal access token per git host, stored in the Keychain and used for HTTPS fetch/pull/push/clone.
+/// Accounts (provider + host + username) whose personal access tokens live in the Keychain.
 struct AccountsSettingsView: View {
-    @AppStorage("tokenHosts") private var hostsData = "github.com,gitlab.com"
+    @Environment(RepoStore.self) private var store
+    @State private var provider: Provider = .github
     @State private var host = "github.com"
     @State private var username = ""
     @State private var token = ""
     @State private var message: String?
-
-    private var hosts: [String] { hostsData.split(separator: ",").map(String.init) }
+    @State private var working = false
 
     var body: some View {
         Form {
-            Picker("Saved hosts", selection: $host) {
-                ForEach(hosts, id: \.self) { Text($0).tag($0) }
+            Section("Accounts") {
+                if store.accounts.isEmpty { Text("No accounts yet.").foregroundStyle(.secondary) }
+                ForEach(store.accounts) { a in
+                    HStack {
+                        Image(systemName: AccountStore.shared.hasToken(a) ? "checkmark.seal" : "exclamationmark.triangle")
+                            .foregroundStyle(AccountStore.shared.hasToken(a) ? .green : .orange)
+                        VStack(alignment: .leading) {
+                            Text(a.label)
+                            Text(a.provider.title).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Remove", role: .destructive) { AccountStore.shared.remove(a); store.accountsRevision += 1 }
+                    }
+                }
             }
-            .onChange(of: host) { _, new in load(new) }
-            TextField("Host", text: $host)
-            TextField("Username", text: $username)
-            SecureField("Personal access token", text: $token)
-            HStack {
-                Button("Save to Keychain") { save() }.disabled(host.isEmpty || username.isEmpty || token.isEmpty)
-                Button("Remove", role: .destructive) { remove() }.disabled(TokenStore.load(host: host) == nil)
+            Section("Add account") {
+                Picker("Provider", selection: $provider) {
+                    ForEach(Provider.allCases) { Text($0.title).tag($0) }
+                }
+                .onChange(of: provider) { _, p in host = p.defaultHost }
+                TextField("Host", text: $host, prompt: Text("git.example.com"))
+                TextField("Username", text: $username, prompt: Text(provider.hasAPI ? "Filled in from the token" : "required"))
+                SecureField("Personal access token", text: $token)
+                Text(hint).font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button(working ? "Checking…" : "Add account") { Task { await add() } }
+                        .disabled(working || host.isEmpty || token.isEmpty || (!provider.hasAPI && username.isEmpty))
+                    if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
+                }
             }
-            if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
         }
         .formStyle(.grouped).padding()
-        .onAppear { load(host) }
     }
 
-    private func load(_ host: String) {
-        let c = TokenStore.load(host: host)
-        username = c?.username ?? ""; token = c?.token ?? ""; message = nil
+    private var hint: String {
+        switch provider {
+        case .github: "Needs the repo scope (to push and to create repositories)."
+        case .gitlab: "Needs the api scope (to push and to create projects). Works with self-hosted hosts."
+        default: "Used for HTTPS fetch, pull and push. The token is checked when you push."
+        }
     }
 
-    private func save() {
-        let h = host.trimmingCharacters(in: .whitespaces).lowercased()
+    private func add() async {
+        working = true; defer { working = false }
+        var account = Account(provider: provider, host: host.trimmingCharacters(in: .whitespaces), username: username)
         do {
-            try TokenStore.save(host: h, HostCredential(username: username, token: token))
-            if !hosts.contains(h) { hostsData = (hosts + [h]).joined(separator: ",") }
-            message = "Saved token for \(h)."
+            if provider.hasAPI {
+                account.username = try await HostAPI(account: account, token: token).verify()
+            }
+            try AccountStore.shared.add(account, token: token)
+            store.accountsRevision += 1
+            message = "Added \(account.label)."; token = ""; username = ""
         } catch { message = error.localizedDescription }
-    }
-
-    private func remove() {
-        TokenStore.delete(host: host)
-        hostsData = hosts.filter { $0 != host }.joined(separator: ",")
-        token = ""; username = ""; message = "Removed."
     }
 }
 

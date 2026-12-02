@@ -28,13 +28,40 @@ struct DetailView: View {
         .navigationTitle(store.info?.name ?? "Meow Git")
         .navigationSubtitle(store.info?.headBranch ?? "detached HEAD")
         .toolbar {
+            ToolbarItem {
+                Button { store.showDetailPane.toggle() } label: {
+                    Label(store.showDetailPane ? "Hide Details" : "Show Details", systemImage: "sidebar.right")
+                }
+                .help(store.showDetailPane ? "Hide the commit/diff pane (⌥⌘D)" : "Show the commit/diff pane (⌥⌘D)")
+                .keyboardShortcut("d", modifiers: [.command, .option])
+                .disabled(store.tab != .history)
+            }
             ToolbarItemGroup {
                 Button { Task { await store.fetch() } } label: { Label("Fetch", systemImage: "arrow.triangle.2.circlepath") }
                     .help("Fetch all remotes")
                 Button { Task { await store.pull() } } label: { Label("Pull", systemImage: "arrow.down.circle") }
                     .help("Pull current branch")
                 Button { Task { await store.push() } } label: { Label("Push", systemImage: "arrow.up.circle") }
-                    .help("Push current branch")
+                    .help("Push current branch to origin")
+                Menu {
+                    ForEach(store.accounts) { a in
+                        Button((store.activeAccount?.id == a.id ? "✓ " : "") + a.label + (AccountStore.shared.hasToken(a) ? "" : "  (no token)")) {
+                            store.chooseAccount(a)
+                        }
+                    }
+                    if store.activeAccount != nil { Divider(); Button("Use host default") { store.chooseAccount(nil) } }
+                    Divider()
+                    SettingsLink { Text("Manage Accounts…") }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: store.missingToken ? "key.slash" : "person.crop.circle")
+                            .foregroundStyle(store.missingToken ? .orange : .primary)
+                        Text(store.activeAccount?.username ?? "Account")
+                    }
+                }
+                .help(store.missingToken
+                      ? "No token for \(store.remoteHost ?? "this host") — HTTPS push/pull will fail. Add one in Accounts."
+                      : "Account used for HTTPS operations on this repo")
                 Button { Task { await store.stashSave() } } label: { Label("Stash", systemImage: "tray.and.arrow.down") }
                     .help("Stash local changes")
                 Menu {

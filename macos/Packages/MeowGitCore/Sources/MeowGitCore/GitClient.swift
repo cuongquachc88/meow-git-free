@@ -3,12 +3,12 @@ import Foundation
 /// Async facade over the git CLI for one repository. All calls run off the main thread.
 public struct GitClient: Sendable {
     public let path: String
-    /// Looks up an HTTPS token for a host. Defaults to the Keychain-backed `TokenStore`.
+    /// Looks up an HTTPS token for a host. Defaults to `AccountStore` (chosen account for the repo, then the host's account).
     public let credentials: CredentialProvider
 
-    public init(path: String, credentials: @escaping CredentialProvider = { TokenStore.load(host: $0) }) {
+    public init(path: String, credentials: CredentialProvider? = nil) {
         self.path = path
-        self.credentials = credentials
+        self.credentials = credentials ?? AccountStore.shared.provider(forRepo: path)
     }
 
     /// Runs a libgit2 read on a background thread with the repo opened for the call's duration.
@@ -33,8 +33,9 @@ public struct GitClient: Sendable {
     }
 
     public static func clone(url: String, to path: String,
-                             credentials: @escaping CredentialProvider = { TokenStore.load(host: $0) }) async throws -> GitClient {
-        try await Task.detached { try Git2.clone(url: url, to: path, credentials: credentials) }.value
+                             credentials: CredentialProvider? = nil) async throws -> GitClient {
+        let creds = credentials ?? AccountStore.shared.provider(forRepo: nil)
+        try await Task.detached { try Git2.clone(url: url, to: path, credentials: creds) }.value
         return GitClient(path: path, credentials: credentials)
     }
 
@@ -198,6 +199,12 @@ public struct GitClient: Sendable {
         let creds = credentials
         try await read { try Git2.pushRefspecs($0, remote: remote, specs: [":refs/tags/\(tag)"], credentials: creds) }
     }
+    /// Pushes history up to `sha` to the remote branch (a partial push; later commits stay local).
+    public func pushCommit(_ sha: String, remote: String, branch: String) async throws {
+        let creds = credentials
+        try await read { try Git2.pushRefspecs($0, remote: remote, specs: ["\(sha):refs/heads/\(branch)"], credentials: creds) }
+    }
+
     public func deleteRemoteBranch(remote: String, branch: String) async throws {
         let creds = credentials
         try await read { try Git2.pushRefspecs($0, remote: remote, specs: [":refs/heads/\(branch)"], credentials: creds) }

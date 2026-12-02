@@ -49,8 +49,15 @@ struct SidebarView: View {
 
             DisclosureGroup(isExpanded: $showTags) {
                 ForEach(store.tags.filter { matches($0.name) }) { tag in
-                    Label(tag.name, systemImage: "tag").lineLimit(1)
+                    HStack {
+                        Label(tag.name, systemImage: "tag").lineLimit(1)
+                        Spacer()
+                        Button { copyToPasteboard(tag.name) } label: { Image(systemName: "doc.on.doc") }
+                            .buttonStyle(.borderless).help("Copy tag name")
+                    }
                         .contextMenu {
+                            Button("Copy tag name") { copyToPasteboard(tag.name) }
+                            Divider()
                             Button("Push to remote") { Task { await store.pushTag(tag) } }
                             Button("Delete locally") { Task { await store.deleteTag(tag) } }
                             Button("Delete on remote", role: .destructive) { Task { await store.deleteRemoteTag(tag) } }

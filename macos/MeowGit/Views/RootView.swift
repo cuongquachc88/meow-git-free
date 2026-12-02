@@ -16,6 +16,27 @@ struct RootView: View {
                 } detail: {
                     DetailView()
                 }
+                .toolbar {
+                    ToolbarItem(placement: .navigation) {
+                        Menu {
+                            ForEach(Array(store.recents.enumerated()), id: \.element) { i, path in
+                                Button((path == store.info?.path ? "✓ " : "") + URL(fileURLWithPath: path).lastPathComponent) {
+                                    Task { await store.open(path: path) }
+                                }
+                            }
+                            Divider()
+                            Button("Quick Switch…") { store.sheet = .switcher }
+                            Button("Open Repository…") { store.showOpenPanel = true }
+                            Divider()
+                            SettingsLink { Text("GitHub / GitLab Tokens & SSH Keys…") }
+                        } label: { Label(store.info?.name ?? "Repositories", systemImage: "folder") }
+                        .help("Switch repository (⌘P)")
+                    }
+                    ToolbarItem {
+                        Button { store.sheet = .shortcuts } label: { Label("Shortcuts", systemImage: "keyboard") }
+                            .help("Keyboard shortcuts (⌘/)")
+                    }
+                }
             }
         }
         .task {
@@ -43,6 +64,9 @@ struct RootView: View {
             case .remotes: RemotesSheet()
             case .submodules: SubmodulesSheet()
             case .conflicts: ConflictResolverView()
+            case .switcher: RepoSwitcherSheet()
+            case .shortcuts: ShortcutsSheet()
+            case .publish: PublishSheet()
             }
         }
         .alert("Git error", isPresented: Binding(

@@ -9,7 +9,7 @@ struct RefLabel: Hashable {
 }
 
 enum Sheet: Identifiable {
-    case clone, config, remotes, submodules, conflicts
+    case clone, config, remotes, submodules, conflicts, switcher, shortcuts, publish
     var id: Self { self }
 }
 
@@ -38,6 +38,10 @@ final class RepoStore {
     private(set) var blame: [BlameLine] = []
 
     var tab: Tab = .history
+    /// Right-hand commit/diff pane in History; hidden temporarily to give the list the full width.
+    var showDetailPane = true
+    /// Bumped whenever accounts change so views re-read `AccountStore`.
+    var accountsRevision = 0
     var sheet: Sheet?
     var selectedCommitId: String?
     var selectedFile: FileStatus?
@@ -313,10 +317,9 @@ final class RepoStore {
     func setRemoteURL(_ r: RemoteInfo, url: String) async { await mutate { try await $0.setRemoteURL(r.name, url: url) } }
     func updateSubmodules() async { await mutate { try await $0.updateSubmodules() } }
 
+    /// Pull/push talk to `origin`; only when there is none do we fall back to the first remote.
     private func upstreamRemote(of branch: String) async throws -> String {
-        guard let client else { return "origin" }
-        let up = try await client.branches().first { $0.name == branch && $0.kind == .local }?.upstream
-        return up?.split(separator: "/").first.map(String.init) ?? remotes.first?.name ?? "origin"
+        remotes.contains { $0.name == "origin" } ? "origin" : remotes.first?.name ?? "origin"
     }
 
     func pull() async {
@@ -324,8 +327,48 @@ final class RepoStore {
         await mutate { c in try await c.pull(remote: try await self.upstreamRemote(of: branch), branch: branch) }
     }
 
+    // MARK: Accounts
+
+    var accounts: [Account] { _ = accountsRevision; return AccountStore.shared.accounts }
+
+    /// Host of the first remote (what the repo's account has to match).
+    var remoteHost: String? { remotes.first.flatMap { RemoteURL.parse($0.url)?.host } }
+
+    /// Account that will be used for the repo's remote, and whether its token is present.
+    var activeAccount: Account? {
+        _ = accountsRevision
+        guard let path = info?.path else { return nil }
+        if let a = AccountStore.shared.selectedAccount(forRepo: path) { return a }
+        return remoteHost.flatMap { h in accounts.first { $0.host == h } }
+    }
+    /// HTTPS remote with no usable token (SSH remotes use the agent, so they never warn).
+    var missingToken: Bool {
+        _ = accountsRevision
+        guard let r = remotes.first, r.url.hasPrefix("http"), let host = RemoteURL.parse(r.url)?.host else { return false }
+        return AccountStore.shared.credential(host: host, repo: info?.path) == nil
+    }
+    func chooseAccount(_ a: Account?) {
+        guard let path = info?.path else { return }
+        AccountStore.shared.select(accountId: a?.id, forRepo: path)
+        accountsRevision += 1
+    }
+
+    func publish(provider account: Account, name: String, isPrivate: Bool, org: HostOrg?) async {
+        guard let token = AccountStore.shared.token(for: account)?.token else {
+            errorMessage = "No token for \(account.label)."; return
+        }
+        isBusy = true; defer { isBusy = false }
+        do {
+            let repo = try await HostAPI(account: account, token: token).createRepository(name: name, isPrivate: isPrivate, org: org)
+            chooseAccount(account)
+            await addRemote("origin", url: repo.cloneURL)
+            await push()
+        } catch { errorMessage = error.localizedDescription }
+    }
+
     func push(force: Bool = false) async {
         guard let branch = info?.headBranch else { return }
+        if remotes.isEmpty { sheet = .publish; return }
         await mutate { c in try await c.push(remote: try await self.upstreamRemote(of: branch), branch: branch, force: force) }
     }
 
