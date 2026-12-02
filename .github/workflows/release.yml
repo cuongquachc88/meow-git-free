@@ -1,11 +1,12 @@
-# Build macOS DMG installers when a release tag is pushed, then attach them to a GitHub Release.
+# Build the native macOS app into a universal DMG when a release tag is pushed, then publish a GitHub Release.
 #
 # Usage:
-#   git tag release-v0.1.0
-#   git push origin release-v0.1.0
+#   git tag release-v0.2.0
+#   git push origin release-v0.2.0
 #
-# Optional signing / notarization (unsigned DMGs are built when these secrets are absent):
-#   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
+# Optional signing / notarization (an ad-hoc signed DMG is built when these secrets are absent):
+#   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#   APPLE_ID, APPLE_PASSWORD (app-specific), APPLE_TEAM_ID
 
 name: Release
 
@@ -21,101 +22,70 @@ concurrency:
 jobs:
   test:
     name: Test
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - run: bun install --frozen-lockfile
-        working-directory: cross-platform
-      - name: Frontend tests
-        run: bun run test
-        working-directory: cross-platform
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: cross-platform/src-tauri
-      - name: Rust tests
-        run: bun run test:rust
-        working-directory: cross-platform
+      - name: Unit tests (MeowGitCore)
+        run: swift test
+        working-directory: macos/Packages/MeowGitCore
 
   release:
-    name: DMG (${{ matrix.arch }})
+    name: DMG
     needs: test
+    runs-on: macos-15
     permissions:
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: aarch64
-            rust_target: aarch64-apple-darwin
-          - arch: x86_64
-            rust_target: x86_64-apple-darwin
-    runs-on: macos-latest
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set app version from tag
+      - name: Version from tag
         shell: bash
         run: |
           set -euo pipefail
           TAG="${GITHUB_REF_NAME}"
           if [[ ! "$TAG" =~ ^release-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "Expected tag release-vMAJOR.MINOR.PATCH, got: $TAG"
-            exit 1
+            echo "Expected tag release-vMAJOR.MINOR.PATCH, got: $TAG"; exit 1
           fi
-          VERSION="${TAG#release-v}"
-          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
-          cd cross-platform
-          jq --arg v "$VERSION" '.version = $v' package.json > package.json.tmp && mv package.json.tmp package.json
-          jq --arg v "$VERSION" '.version = $v' src-tauri/tauri.conf.json > src-tauri/tauri.conf.json.tmp && mv src-tauri/tauri.conf.json.tmp src-tauri/tauri.conf.json
-          perl -i -pe 's/^version = ".*"/version = "'"$VERSION"'"/' src-tauri/Cargo.toml
+          echo "APP_VERSION=${TAG#release-v}" >> "$GITHUB_ENV"
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-
-      - name: Install frontend dependencies
-        run: bun install --frozen-lockfile
-        working-directory: cross-platform
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.rust_target }}
-
-      - name: Rust cache
-        uses: swatinem/rust-cache@v2
-        with:
-          workspaces: cross-platform/src-tauri
-          key: ${{ matrix.rust_target }}
-
-      - name: Build DMG and upload to release
-        uses: tauri-apps/tauri-action@v0
+      - name: Import signing certificate
+        if: env.APPLE_CERTIFICATE != ''
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          KC="$RUNNER_TEMP/build.keychain-db"; PW=$(uuidgen)
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$PW" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$PW" "$KC"
+          security import "$RUNNER_TEMP/cert.p12" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KC"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$PW" "$KC"
+          security list-keychains -d user -s "$KC" login.keychain-db
+
+      - name: Build DMG
+        env:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: macos/scripts/make-dmg.sh "$APP_VERSION" "$RUNNER_TEMP/dist"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          projectPath: cross-platform
-          tagName: ${{ github.ref_name }}
-          releaseName: Meow Git ${{ github.ref_name }}
-          releaseBody: |
-            macOS builds for **Meow Git** `${{ github.ref_name }}`.
+          name: Meow Git ${{ github.ref_name }}
+          files: |
+            ${{ runner.temp }}/dist/Meow-Git-*.dmg
+            ${{ runner.temp }}/dist/Meow-Git-*.dmg.sha256
+          body: |
+            Native macOS build of **Meow Git** `${{ github.ref_name }}` (universal: Apple Silicon + Intel, macOS 14+).
 
-            | Mac | Asset |
-            | --- | --- |
-            | Apple Silicon (M1+) | `*_aarch64.dmg` |
-            | Intel | `*_x64.dmg` |
-
-            Unsigned builds: on first launch, right-click the app → Open (or run `xattr -dr com.apple.quarantine "/Applications/Meow Git.app"`).
+            Open the DMG and drag **Meow Git** to Applications.
+            If the build is not notarized, right-click the app → Open on first launch
+            (or `xattr -dr com.apple.quarantine "/Applications/Meow Git.app"`).
 
             Commit: ${{ github.sha }}
-          releaseDraft: false
-          prerelease: false
-          includeUpdaterJson: false
-          args: --target ${{ matrix.rust_target }} --bundles dmg

@@ -6,7 +6,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/), and
 
 ## [Unreleased]
 
+### Changed
+- The app is now native macOS only (Swift/SwiftUI on libgit2). The Tauri/React/Rust app was removed.
+- Release pipeline builds a universal DMG from `macos/` on `release-v*.*.*` tags
+
 ### Added
+- Native macOS app: multi-account auth, create-and-push to GitHub/GitLab, quick repo switcher, redesigned welcome screen, conflict resolver, rebase, blame
 - Force push button in the toolbar (confirmation required)
 - Copy tag name from the sidebar and commit context menu
 - Release pipeline is macOS-only: tests gate Apple Silicon + Intel DMG builds

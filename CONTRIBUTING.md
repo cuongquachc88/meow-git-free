@@ -7,8 +7,8 @@ Thanks for considering a contribution! This project is early-stage, so expect so
 See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for environment setup and project scripts, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for how the codebase is organized.
 
 ```bash
-bun install
-cd cross-platform && bun run tauri dev
+brew install xcodegen
+cd macos && xcodegen generate && open MeowGit.xcodeproj
 ```
 
 ## Workflow
@@ -16,7 +16,7 @@ cd cross-platform && bun run tauri dev
 1. Fork the repo and create a branch off `main`: `git checkout -b feat/short-description`
 2. Make your change, following the conventions in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md#code-organization-conventions)
 3. Add or update tests for any behavior change
-4. Run the full test suite: `bun run test:all`
+4. Run the full test suite: `swift test --package-path macos/Packages/MeowGitCore`
 5. Commit with a clear, present-tense message (e.g. `fix: handle empty stash list`)
 6. Open a pull request against `main` describing **what** changed and **why**
 
@@ -25,7 +25,7 @@ cd cross-platform && bun run tauri dev
 - Keep PRs focused — one logical change per PR is easier to review and revert if needed.
 - Include tests for new commands, bug fixes, or Git logic changes.
 - Update relevant docs (`README.md`, `docs/`) if behavior, commands, or setup steps change.
-- CI must pass (frontend + Rust tests) before merge.
+- Core tests must pass before merge.
 
 ## Reporting bugs
 
@@ -34,7 +34,7 @@ Open an issue with:
 - Steps to reproduce
 - Expected vs. actual behavior
 - OS and app version (`Meow Git` → version shown in the UI, or the tag/commit you built from)
-- Relevant logs (devtools console for frontend, terminal output for Rust-side errors)
+- Relevant logs (Xcode console or the error dialog text)
 
 ## Suggesting features
 

@@ -2,7 +2,7 @@
 
 SwiftUI app, macOS 14+. Git runs in-process on [libgit2](https://libgit2.org) 1.9.2, vendored through SwiftPM (no system git needed).
 
-Auth: HTTPS uses a personal access token per host, kept in the Keychain (**Settings → Accounts**, ⌘,). SSH remotes use the system `ssh` and your ssh-agent. libgit2 does not read git's credential helpers, so tokens saved by `git credential-osxkeychain` are not picked up.
+Auth: HTTPS uses a personal access token per account, kept in the Keychain (**Settings → Accounts**, ⌘,). SSH remotes use the system `ssh` and your ssh-agent. libgit2 does not read git's credential helpers, so tokens saved by `git credential-osxkeychain` are not picked up.
 
 ```bash
 brew install xcodegen
@@ -13,7 +13,7 @@ swift test --package-path Packages/MeowGitCore
 
 `MeowGit.xcodeproj` is generated from `project.yml` and git-ignored.
 
-## Parity with `cross-platform/`
+## Features
 
 | Area | Status |
 | --- | --- |
@@ -30,7 +30,9 @@ swift test --package-path Packages/MeowGitCore
 | SSH keys: generate ed25519, copy public key, add to agent | ✅ |
 | Keychain token storage per host | ✅ |
 | Auto-refresh on file changes (FSEvents) | ✅ |
-| Create repo on GitHub/GitLab/…, PRs, CI status | ⬜ |
+| Multiple accounts (GitHub/GitLab/Gitea/Bitbucket/Azure), per-repo account, missing-token indicator | ✅ |
+| Create repo on GitHub/GitLab and push | ✅ |
+| PRs, CI status, OAuth login | ⬜ |
 | Git Flow panel, LFS, interactive rebase | ⬜ |
 
 Notes: force push uses `+refspec` (no `--force-with-lease`); `pull` is fetch + merge (no rebase option). libgit2 attributes lines you merged by hand to the merge commit in blame, unlike `git blame`.
