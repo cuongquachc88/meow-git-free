@@ -228,6 +228,24 @@ final class SyncTests: XCTestCase {
         XCTAssertEqual(log.map(\.summary), ["c2", "c1"])
     }
 
+    func testForceWithLease() async throws {
+        let (a, b) = try await fixture()
+        // b pushes a commit a hasn't fetched → lease must fail and nothing is overwritten
+        try write(b, "other.txt", "x\n"); try await b.stageAll(); try await b.commit(message: "theirs")
+        try await b.push(remote: "origin", branch: "main")
+        try write(a, "mine.txt", "y\n"); try await a.stageAll(); try await a.commit(message: "mine")
+        do { try await a.pushForceWithLease(remote: "origin", branch: "main"); XCTFail("expected stale-info error") }
+        catch { XCTAssertTrue("\(error)".contains("Stale info") || (error as? GitError)?.stderr.contains("Stale info") == true) }
+        try await b.fetch()
+        let remoteLog = try await b.log(); XCTAssertEqual(remoteLog.first?.summary, "theirs")
+        // after a has fetched, the lease holds and the force push goes through
+        try await a.fetch()
+        try await a.pushForceWithLease(remote: "origin", branch: "main")
+        try await b.fetch()
+        let bb = try await b.branches().first { $0.name == "main" }
+        XCTAssertEqual(bb?.behind, 1)
+    }
+
     func testPushUpToCommit() async throws {
         let (a, b) = try await fixture()
         try write(a, "g.txt", "2\n"); try await a.stageAll(); try await a.commit(message: "c2")

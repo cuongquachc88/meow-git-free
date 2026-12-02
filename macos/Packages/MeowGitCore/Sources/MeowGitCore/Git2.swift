@@ -602,6 +602,25 @@ enum Git2 {
         }
     }
 
+    /// Force push that refuses to overwrite commits you haven't seen (like `--force-with-lease`):
+    /// the remote-tracking ref must not move when we refresh it right before pushing.
+    static func pushForceWithLease(_ repo: Repo, remote: String, branch: String,
+                                   credentials: @escaping CredentialProvider) throws {
+        func trackingId() -> String? {
+            var oid = git_oid()
+            guard git_reference_name_to_id(&oid, repo, "refs/remotes/\(remote)/\(branch)") == 0 else { return nil }
+            return withUnsafePointer(to: &oid) { oidString($0) }
+        }
+        let before = trackingId()
+        try fetch(repo, remote: remote, credentials: credentials)
+        let after = trackingId()
+        if before != after {
+            throw GitError(args: ["push"], exitCode: 1, stderr:
+                "Stale info: \(remote)/\(branch) has new commits you haven't fetched. They were fetched now — review them, then push again.")
+        }
+        try push(repo, remote: remote, branch: branch, force: true, credentials: credentials)
+    }
+
     static func push(_ repo: Repo, remote name: String, branch: String, force: Bool,
                      credentials: @escaping CredentialProvider) throws {
         var remote: OpaquePointer?

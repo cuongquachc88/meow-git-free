@@ -25,6 +25,22 @@ struct DetailView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .confirmationDialog(
+            store.pendingForcePush == .withLease ? "Force push with lease?" : "Force push and overwrite the remote?",
+            isPresented: Binding(get: { store.pendingForcePush != nil }, set: { if !$0 { store.pendingForcePush = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let kind = store.pendingForcePush {
+                Button(kind == .withLease ? "Force push with lease" : "Force push", role: .destructive) {
+                    store.pendingForcePush = nil
+                    Task { await store.forcePush(kind) }
+                }
+            }
+        } message: {
+            Text(store.pendingForcePush == .withLease
+                 ? "Replaces origin/\(store.info?.headBranch ?? "") with your branch, but only if nobody pushed to it since your last fetch."
+                 : "Replaces origin/\(store.info?.headBranch ?? "") with your branch, discarding any commits that exist only on the remote.")
+        }
         .navigationTitle(store.info?.name ?? "Meow Git")
         .navigationSubtitle(store.info?.headBranch ?? "detached HEAD")
         .toolbar {
@@ -41,8 +57,13 @@ struct DetailView: View {
                     .help("Fetch all remotes")
                 Button { Task { await store.pull() } } label: { Label("Pull", systemImage: "arrow.down.circle") }
                     .help("Pull current branch")
-                Button { Task { await store.push() } } label: { Label("Push", systemImage: "arrow.up.circle") }
-                    .help("Push current branch to origin")
+                Menu {
+                    Button("Push") { Task { await store.push() } }
+                    Divider()
+                    Button("Force push with lease…") { store.pendingForcePush = .withLease }
+                    Button("Force push (overwrite remote)…", role: .destructive) { store.pendingForcePush = .overwrite }
+                } label: { Label("Push", systemImage: "arrow.up.circle") } primaryAction: { Task { await store.push() } }
+                    .help("Push current branch to origin (click the arrow for force push)")
                 Menu {
                     ForEach(store.accounts) { a in
                         Button((store.activeAccount?.id == a.id ? "✓ " : "") + a.label + (AccountStore.shared.hasToken(a) ? "" : "  (no token)")) {
@@ -68,8 +89,6 @@ struct DetailView: View {
                     Button("Remotes…") { store.sheet = .remotes }
                     Button("Submodules…") { store.sheet = .submodules }
                     Button("Git Config…") { store.sheet = .config }
-                    Divider()
-                    Button("Force push (overwrite remote)", role: .destructive) { Task { await store.push(force: true) } }
                     Divider()
                     Button("Close Repository") { store.close() }
                 } label: { Label("More", systemImage: "ellipsis.circle") }

@@ -375,6 +375,20 @@ final class RepoStore {
         } catch { errorMessage = error.localizedDescription }
     }
 
+    enum ForcePush: Identifiable { case withLease, overwrite; var id: Self { self } }
+    /// Set to ask the user to confirm a force push before it runs.
+    var pendingForcePush: ForcePush?
+
+    func forcePush(_ kind: ForcePush) async {
+        guard let branch = info?.headBranch else { return }
+        if remotes.isEmpty { sheet = .publish; return }
+        switch kind {
+        case .overwrite: await push(force: true)
+        case .withLease:
+            await mutate { c in try await c.pushForceWithLease(remote: try await self.upstreamRemote(of: branch), branch: branch) }
+        }
+    }
+
     func push(force: Bool = false) async {
         guard let branch = info?.headBranch else { return }
         if remotes.isEmpty { sheet = .publish; return }

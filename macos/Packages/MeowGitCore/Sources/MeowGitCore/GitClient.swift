@@ -191,6 +191,12 @@ public struct GitClient: Sendable {
 
     // MARK: Remote refs
 
+    /// Force push only if the remote branch hasn't moved since your last fetch.
+    public func pushForceWithLease(remote: String, branch: String) async throws {
+        let creds = credentials
+        try await read { try Git2.pushForceWithLease($0, remote: remote, branch: branch, credentials: creds) }
+    }
+
     public func pushTag(remote: String, tag: String) async throws {
         let creds = credentials
         try await read { try Git2.pushRefspecs($0, remote: remote, specs: ["refs/tags/\(tag):refs/tags/\(tag)"], credentials: creds) }

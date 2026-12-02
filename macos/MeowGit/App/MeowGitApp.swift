@@ -29,6 +29,8 @@ struct MeowGitApp: App {
                 Button("Refresh") { Task { await store.refresh() } }
                     .keyboardShortcut("r")
                     .disabled(store.client == nil)
+                Button("Force Push with Lease…") { store.pendingForcePush = .withLease }
+                    .disabled(store.client == nil)
                 Button("Fetch") { Task { await store.fetch() } }
                     .keyboardShortcut("f", modifiers: [.command, .shift])
                     .disabled(store.client == nil)
