@@ -22,3 +22,10 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Swift / Xcode (macos/)
+macos/*.xcodeproj
+macos/.build
+macos/Packages/*/.build
+xcuserdata
+DerivedData

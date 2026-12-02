@@ -1,5 +1,7 @@
 # Build & Release
 
+> Commands for the Tauri app run from `cross-platform/`. The native Swift app is built from `macos/` (see [macos/README.md](../macos/README.md)).
+
 This document covers building Meow Git locally on macOS and Windows, and how the CI release pipeline (macOS DMG) works.
 
 ## Prerequisites (all platforms)
@@ -38,7 +40,7 @@ bun run tauri dev
 bun run tauri build -- --target aarch64-apple-darwin --bundles dmg
 ```
 
-Output: `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg`
+Output: `cross-platform/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg`
 
 ### Code signing & notarization (optional)
 
@@ -74,7 +76,7 @@ bun run tauri dev
 bun run tauri build -- --bundles nsis
 ```
 
-Output: `src-tauri/target/release/bundle/nsis/*-setup.exe`
+Output: `cross-platform/src-tauri/target/release/bundle/nsis/*-setup.exe`
 
 ### Code signing (optional)
 
@@ -101,7 +103,7 @@ The tag must be exactly `release-v<major>.<minor>.<patch>` (e.g. `release-v1.2.3
 1. **Test job** — runs the frontend (Vitest) and Rust (`cargo test`) suites on `macos-latest`. The build jobs only start if this passes.
 2. **Release job** — runs in parallel for Apple Silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`):
    1. Validates the tag and derives the version number.
-   2. Updates `package.json`, `src-tauri/tauri.conf.json`, and `src-tauri/Cargo.toml` to that version (in the CI checkout only; nothing is committed back).
+   2. Updates `cross-platform/package.json`, `cross-platform/src-tauri/tauri.conf.json`, and `cross-platform/src-tauri/Cargo.toml` to that version (in the CI checkout only; nothing is committed back).
    3. Builds the `.dmg` bundle with `tauri-action`.
    4. Attaches it to a GitHub Release named `Meow Git release-vX.Y.Z` (not a draft, not a prerelease).
 

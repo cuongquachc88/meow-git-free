@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { TagSelectionBar } from "./TagSelectionBar";
 import { useAccountStore } from "../../store/accountStore";
 import { deleteTagFromOrigin } from "../../lib/pushTag";
 import { describeSyncError } from "../../lib/syncRemote";
@@ -117,6 +118,14 @@ export function DeleteTagsDialog() {
               No tags on this commit.
             </p>
           ) : (
+            <>
+            <TagSelectionBar
+              selected={selected.size}
+              total={commitTags.length}
+              disabled={busy}
+              onSelectAll={() => setSelected(new Set(commitTags.map((t) => t.name)))}
+              onUnselectAll={() => setSelected(new Set())}
+            />
             <ul className="overflow-y-auto min-h-0 space-y-1 pr-1">
               {commitTags.map((t) => (
                 <li key={t.name}>
@@ -142,6 +151,7 @@ export function DeleteTagsDialog() {
                 </li>
               ))}
             </ul>
+            </>
           )}
           {error && (
             <p className="text-[12px] shrink-0" style={{ color: "rgba(239,68,68,0.9)" }}>

@@ -8,7 +8,7 @@ See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for environment setup and project
 
 ```bash
 bun install
-bun run tauri dev
+cd cross-platform && bun run tauri dev
 ```
 
 ## Workflow

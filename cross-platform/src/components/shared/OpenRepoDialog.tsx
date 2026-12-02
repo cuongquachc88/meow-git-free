@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRepoStore } from "../../store/repoStore";
 import { git } from "../../ipc/git";
+import { useAccountStore } from "../../store/accountStore";
+import { pickAccountIdWithToken, readStoredToken } from "../../lib/accountToken";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 
 interface Props {
@@ -12,9 +14,16 @@ export function OpenRepoDialog({ onClose }: Props) {
   const [path, setPath] = useState("");
   const [url, setUrl] = useState("");
   const [clonePath, setClonePath] = useState("");
+  const { accounts, bindRepoToAccount } = useAccountStore();
+  const [accountId, setAccountId] = useState("");
   const [tab, setTab] = useState<"open" | "clone">("open");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    const picked = pickAccountIdWithToken(accounts);
+    setAccountId(picked.hasToken ? picked.accountId : "");
+  }, [accounts]);
 
   const handleBrowse = async () => {
     const selected = await openDialog({ directory: true, multiple: false, title: "Select Repository Folder" });
@@ -42,7 +51,17 @@ export function OpenRepoDialog({ onClose }: Props) {
     setLoading(true);
     setError("");
     try {
-      const info = await git.cloneRepo(url.trim(), clonePath.trim());
+      const account = accounts.find((a) => a.id === accountId) ?? null;
+      let creds: { username: string; token: string } | null = null;
+      if (account) {
+        const token = await readStoredToken(account.id);
+        if (!token) {
+          throw new Error(`No token stored for ${account.username} — add a PAT in Accounts first.`);
+        }
+        creds = { username: account.username, token };
+      }
+      const info = await git.cloneRepo(url.trim(), clonePath.trim(), creds);
+      if (account) bindRepoToAccount(clonePath.trim(), account.id);
       addRepo(info);
       await setActiveRepo(clonePath.trim());
       onClose();
@@ -127,6 +146,21 @@ export function OpenRepoDialog({ onClose }: Props) {
                   value={url}
                   onChange={(e) => setUrl(e.target.value)}
                 />
+              </div>
+              <div>
+                <label className="section-header py-0 px-0 mb-1.5 block">Account</label>
+                <select
+                  className="glass-input"
+                  value={accountId}
+                  onChange={(e) => setAccountId(e.target.value)}
+                >
+                  <option value="">None (SSH agent / system credentials)</option>
+                  {accounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.username} ({a.provider})
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
                 <label className="section-header py-0 px-0 mb-1.5 block">Clone Into</label>

@@ -6,31 +6,37 @@ Meow Git is a Tauri v2 desktop app: a React/TypeScript frontend renders the UI, 
 
 ```
 meow-git-free/
-├── src/                  # React frontend
-│   ├── components/       # UI components, grouped by domain (git, accounts, integrations, layout, ...)
-│   ├── store/            # Zustand stores (app state)
-│   ├── hooks/            # React hooks
-│   ├── ipc/              # Typed wrappers around Tauri invoke() calls
-│   ├── lib/              # Frontend utilities
-│   ├── types/            # Shared TypeScript types
-│   └── constants/        # Shared constants
-├── src-tauri/            # Rust backend (Tauri)
-│   ├── src/
-│   │   ├── commands/     # #[tauri::command] entry points exposed to the frontend
-│   │   ├── git/          # Git domain logic (branches, commits, diff, merge, remotes, tags, ...)
-│   │   ├── accounts/     # Git host account/token management
-│   │   ├── ssh/          # SSH key generation and agent integration
-│   │   ├── fs/           # Filesystem helpers
-│   │   └── lib.rs        # Tauri app builder, command registration
-│   └── tauri.conf.json   # Tauri app configuration
-└── .github/workflows/    # CI (release pipeline)
+├── cross-platform/           # Tauri + React + Rust app (macOS, Windows)
+│   ├── src/                  # React frontend
+│   │   ├── components/       # UI, grouped by domain (git, accounts, integrations, layout, ...)
+│   │   ├── store/            # Zustand stores (app state)
+│   │   ├── hooks/            # React hooks
+│   │   ├── ipc/              # Typed wrappers around Tauri invoke() calls
+│   │   ├── lib/              # Frontend utilities
+│   │   ├── types/            # Shared TypeScript types
+│   │   └── constants/        # Shared constants
+│   └── src-tauri/            # Rust backend (Tauri)
+│       ├── src/
+│       │   ├── commands/     # #[tauri::command] entry points exposed to the frontend
+│       │   ├── git/          # Git domain logic (branches, commits, diff, merge, remotes, tags, ...)
+│       │   ├── accounts/     # Git host account/token management
+│       │   ├── ssh/          # SSH key generation and agent integration
+│       │   ├── fs/           # Filesystem helpers
+│       │   └── lib.rs        # Tauri app builder, command registration
+│       └── tauri.conf.json   # Tauri app configuration
+├── macos/                    # Native Swift/SwiftUI app
+│   ├── Packages/MeowGitCore/ # async GitClient over libgit2, TokenStore, graph layout + tests
+│   ├── MeowGit/              # SwiftUI app target
+│   └── project.yml           # XcodeGen spec (the .xcodeproj is generated)
+├── docs/
+└── .github/workflows/        # CI (release pipeline)
 ```
 
 ## IPC boundary
 
-All Git operations happen in Rust. The frontend never touches the filesystem or shells out to `git` directly — it calls typed commands registered in `src-tauri/src/lib.rs` via `tauri::generate_handler!`, backed by implementations in `src-tauri/src/commands/*` and `src-tauri/src/git/*`.
+All Git operations happen in Rust. The frontend never touches the filesystem or shells out to `git` directly — it calls typed commands registered in `cross-platform/src-tauri/src/lib.rs` via `tauri::generate_handler!`, backed by implementations in `cross-platform/src-tauri/src/commands/*` and `cross-platform/src-tauri/src/git/*`.
 
-Command groups (see `src-tauri/src/lib.rs` for the full list):
+Command groups (see `cross-platform/src-tauri/src/lib.rs` for the full list):
 
 - **Repo**: `open_repo`, `init_repo`, `clone_repo`
 - **Commits**: `get_log`, `get_commit`, `cherry_pick`, `revert_commit`
@@ -65,3 +71,7 @@ Frontend call sites live under `src/ipc/`, which wraps `@tauri-apps/api`'s `invo
 - Frontend: Vitest (`bun run test`, `bun run test:coverage`)
 - Backend: `cargo test` via `bun run test:rust` (see `src-tauri/src/git/tests.rs` and inline module tests)
 - `bun run test:all` runs both suites — this is the gate to run before tagging a release.
+
+## Native macOS app
+
+`macos/` is an independent implementation, not a wrapper around the Tauri app. `MeowGitCore` (a local Swift package) calls libgit2 directly (vendored via SwiftPM) behind an async `GitClient`, with a Keychain `TokenStore` for HTTPS tokens and the commit-graph lane layout. The SwiftUI target holds an `@Observable RepoStore` and views. The core package has no UI dependency, so it is covered by `swift test`.

@@ -4,7 +4,7 @@
 
 ```bash
 bun install
-bun run tauri dev
+cd cross-platform && bun run tauri dev
 ```
 
 This starts the Vite dev server and launches the Tauri window pointed at it (`http://localhost:1420`, hot-reloading the React UI). Rust changes require restarting `tauri dev`.

@@ -30,7 +30,13 @@ export const git = {
 
   openRepo: (path: string) => invoke<RepoInfo>("open_repo", { path }),
   initRepo: (path: string, bare = false) => invoke<RepoInfo>("init_repo", { path, bare }),
-  cloneRepo: (url: string, path: string) => invoke<RepoInfo>("clone_repo", { url, path }),
+  cloneRepo: (url: string, path: string, creds?: { username: string; token: string } | null) =>
+    invoke<RepoInfo>("clone_repo", {
+      url,
+      path,
+      username: creds?.username ?? null,
+      token: creds?.token ?? null,
+    }),
 
   getLog: (path: string, max?: number) => invoke<CommitInfo[]>("get_log", { path, max }),
   getCommit: (path: string, id: string) => invoke<CommitInfo>("get_commit", { path, id }),

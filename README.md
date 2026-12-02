@@ -1,6 +1,13 @@
 # Meow Git
 
-A fast, native Git GUI desktop app built with **Tauri v2**, **React**, and **Rust (git2)**.
+A fast Git GUI desktop app, organised as one codebase per platform strategy:
+
+| Folder | What | Stack |
+| --- | --- | --- |
+| [`cross-platform/`](cross-platform/) | Shared app for macOS + Windows | Tauri v2, React, Rust (git2) |
+| [`macos/`](macos/) | Fully native macOS app | Swift, SwiftUI, system `git` |
+
+Future native ports (e.g. `windows/`, `linux/`) get their own top-level folder.
 
 ![platform](https://img.shields.io/badge/platform-macOS%20%7C%20Windows-informational)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -32,7 +39,9 @@ A fast, native Git GUI desktop app built with **Tauri v2**, **React**, and **Rus
 | Backend | Rust, [git2](https://docs.rs/git2) (libgit2 bindings) |
 | Package manager | [Bun](https://bun.sh) |
 
-## Getting started
+## Getting started (cross-platform)
+
+All commands below run from `cross-platform/`.
 
 ### Prerequisites
 
@@ -43,6 +52,7 @@ A fast, native Git GUI desktop app built with **Tauri v2**, **React**, and **Rus
 ### Install & run
 
 ```bash
+cd cross-platform
 bun install
 bun run tauri dev
 ```
@@ -55,6 +65,17 @@ bun run tauri build
 
 See **[docs/BUILD.md](docs/BUILD.md)** for full platform-specific build and packaging instructions (DMG for macOS, NSIS installer for Windows).
 
+## Native macOS (Swift)
+
+```bash
+cd macos
+xcodegen generate          # creates MeowGit.xcodeproj from project.yml
+open MeowGit.xcodeproj     # ⌘R to run
+swift test --package-path Packages/MeowGitCore   # core library tests
+```
+
+See [macos/README.md](macos/README.md).
+
 ## Documentation
 
 Full documentation lives in [`docs/`](docs/):
@@ -63,7 +84,7 @@ Full documentation lives in [`docs/`](docs/):
 - [Build & Release](docs/BUILD.md) — local builds and CI release pipeline
 - [Development guide](docs/DEVELOPMENT.md) — scripts, testing, project conventions
 
-## Scripts
+## Scripts (cross-platform/)
 
 | Command | Description |
 | --- | --- |

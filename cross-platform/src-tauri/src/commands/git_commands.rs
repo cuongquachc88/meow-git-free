@@ -12,8 +12,17 @@ pub fn init_repo(path: String, bare: bool) -> Result<repo::RepoInfo, String> {
 }
 
 #[tauri::command]
-pub fn clone_repo(url: String, path: String) -> Result<repo::RepoInfo, String> {
-    repo::clone_repo(&url, &path).map_err(|e| e.to_string())
+pub fn clone_repo(
+    url: String,
+    path: String,
+    username: Option<String>,
+    token: Option<String>,
+) -> Result<repo::RepoInfo, String> {
+    let creds = match (username.as_deref(), token.as_deref()) {
+        (Some(u), Some(t)) => Some((u, t)),
+        _ => None,
+    };
+    repo::clone_repo(&url, &path, creds).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

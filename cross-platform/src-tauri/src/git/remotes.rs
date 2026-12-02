@@ -84,7 +84,7 @@ fn pat_https_username(remote_url: &str, username_from_url: Option<&str>, fallbac
         .to_string()
 }
 
-fn pat_credentials(
+pub(crate) fn pat_credentials(
     remote_url: String,
     username: String,
     token: String,
@@ -114,7 +114,7 @@ fn pat_credentials(
     }
 }
 
-fn default_credentials(
+pub(crate) fn default_credentials(
     url: &str,
     username_from_url: Option<&str>,
     allowed_types: git2::CredentialType,

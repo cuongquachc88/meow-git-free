@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useMemo, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, useMemo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useRepoStore } from "../../store/repoStore";
 import type { CommitInfo } from "../../types/git";
@@ -12,6 +12,7 @@ import {
   GRAPH_ROW_H,
 } from "../../lib/commitGraphLayout";
 import { useUIStore } from "../../store/uiStore";
+import { groupTagsByPrefix } from "../../lib/tagGroups";
 import {
   IconCherryPick,
   IconCreateBranch,
@@ -70,6 +71,22 @@ function CommitContextMenu({
   const { openCreateTagDialog, openPushTagsDialog, openDeleteTagsDialog } = useUIStore();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const [tagsOpen, setTagsOpen] = useState(false);
+  const [openPrefixes, setOpenPrefixes] = useState<Set<string>>(new Set());
+  const tagGroups = useMemo(() => groupTagsByPrefix(tagsOnCommit), [tagsOnCommit]);
+
+  const copyTag = (name: string) =>
+    run(`Copied ${name}`, async () => {
+      await navigator.clipboard.writeText(name);
+    });
+
+  const togglePrefix = (prefix: string) =>
+    setOpenPrefixes((prev) => {
+      const next = new Set(prev);
+      if (next.has(prefix)) next.delete(prefix);
+      else next.add(prefix);
+      return next;
+    });
 
   const run = async (label: string, fn: () => Promise<void>) => {
     setBusy(true);
@@ -91,7 +108,17 @@ function CommitContextMenu({
 
   const { commit } = menu;
 
-  const items: { label: string; icon: ReactNode; danger?: boolean; action: () => Promise<void> }[] = [
+  const items: {
+    label: string;
+    icon: ReactNode;
+    danger?: boolean;
+    /** Toggle-style item: runs without the busy/feedback/close cycle. */
+    keepOpen?: boolean;
+    panel?: ReactNode;
+    /** Right-aligned affordance (e.g. expand arrow). */
+    trailing?: ReactNode;
+    action: () => Promise<void>;
+  }[] = [
     {
       label: "Create branch here…",
       icon: <IconCreateBranch size={15} />,
@@ -115,13 +142,70 @@ function CommitContextMenu({
         });
       },
     },
-    ...tagsOnCommit.map((name) => ({
-      label: tagsOnCommit.length > 1 ? `Copy tag name: ${name}` : "Copy tag name",
-      icon: <IconTag size={15} strokeWidth={1.5} />,
-      action: async () => {
-        await navigator.clipboard.writeText(name);
-      },
-    })),
+    ...(tagsOnCommit.length === 1
+      ? [
+          {
+            label: "Copy tag name",
+            icon: <IconTag size={15} strokeWidth={1.5} />,
+            action: () => navigator.clipboard.writeText(tagsOnCommit[0]),
+          },
+        ]
+      : []),
+    ...(tagsOnCommit.length > 1
+      ? [
+          {
+            label: `Copy tag name (${tagsOnCommit.length})`,
+            trailing: tagsOpen ? "▾" : "▸",
+            icon: <IconTag size={15} strokeWidth={1.5} />,
+            keepOpen: true,
+            action: async () => setTagsOpen((o) => !o),
+            panel: tagsOpen ? (
+              <div
+                className="mx-2 mb-1 rounded-lg border overflow-y-auto"
+                style={{ borderColor: "var(--border)", maxHeight: 180 }}
+              >
+                {tagGroups.map((g) => {
+                  const grouped = g.prefix !== "";
+                  const expanded = !grouped || openPrefixes.has(g.prefix);
+                  return (
+                    <div key={g.prefix || "__loose"}>
+                      {grouped && (
+                        <button
+                          disabled={busy}
+                          onClick={() => togglePrefix(g.prefix)}
+                          className="w-full flex items-center justify-between px-2.5 py-1 text-[11px] text-left"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <span className="truncate">
+                            {expanded ? "▾" : "▸"} {g.prefix}
+                          </span>
+                          <span className="opacity-60 ml-2 shrink-0">{g.tags.length}</span>
+                        </button>
+                      )}
+                      {expanded &&
+                        g.tags.map((name) => (
+                          <button
+                            key={name}
+                            disabled={busy}
+                            title={name}
+                            onClick={() => copyTag(name)}
+                            className="w-full px-2.5 py-1 text-[11px] font-mono text-left truncate hover:bg-[var(--bg-hover)]"
+                            style={{
+                              color: "var(--text-primary)",
+                              paddingLeft: grouped ? 22 : undefined,
+                            }}
+                          >
+                            {name}
+                          </button>
+                        ))}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : undefined,
+          },
+        ]
+      : []),
     ...(tagsOnCommit.length > 0
       ? [
           {
@@ -219,10 +303,10 @@ function CommitContextMenu({
 
         {/* Actions */}
         {items.map((item) => (
+          <Fragment key={item.label}>
           <button
-            key={item.label}
             disabled={busy}
-            onClick={() => run(item.label, item.action)}
+            onClick={() => (item.keepOpen ? void item.action() : run(item.label, item.action))}
             className="w-full flex items-center gap-2.5 px-3 py-1.5 text-[12px] transition-colors text-left"
             style={{
               color: item.danger ? "rgba(239,68,68,0.8)" : "var(--text-secondary)",
@@ -244,7 +328,10 @@ function CommitContextMenu({
           >
             <span className="w-5 flex items-center justify-center shrink-0 opacity-80">{item.icon}</span>
             {item.label}
+            {item.trailing && <span className="ml-auto opacity-70 shrink-0">{item.trailing}</span>}
           </button>
+          {item.panel}
+          </Fragment>
         ))}
 
         {feedback && (

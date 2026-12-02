@@ -1,3 +1,4 @@
+use super::remotes;
 use anyhow::Result;
 use git2::{Repository, RepositoryInitOptions};
 use serde::{Deserialize, Serialize};
@@ -25,8 +26,30 @@ pub fn init_repo(path: &str, bare: bool) -> Result<RepoInfo> {
     Ok(repo_to_info(&repo, path))
 }
 
-pub fn clone_repo(url: &str, path: &str) -> Result<RepoInfo> {
-    let repo = git2::build::RepoBuilder::new().clone(url, Path::new(path))?;
+/// `creds` is `(username, token)` for HTTPS PAT auth; `None` uses SSH agent / system credential helper.
+pub fn clone_repo(url: &str, path: &str, creds: Option<(&str, &str)>) -> Result<RepoInfo> {
+    let mut callbacks = git2::RemoteCallbacks::new();
+    match creds {
+        Some((username, token)) => {
+            let tok = token.trim().to_string();
+            if tok.is_empty() {
+                anyhow::bail!("token is empty");
+            }
+            callbacks.credentials(remotes::pat_credentials(
+                url.to_string(),
+                username.trim().to_string(),
+                tok,
+            ));
+        }
+        None => {
+            callbacks.credentials(remotes::default_credentials);
+        }
+    }
+    let mut fetch_opts = git2::FetchOptions::new();
+    fetch_opts.remote_callbacks(callbacks);
+    let repo = git2::build::RepoBuilder::new()
+        .fetch_options(fetch_opts)
+        .clone(url, Path::new(path))?;
     Ok(repo_to_info(&repo, path))
 }
 
